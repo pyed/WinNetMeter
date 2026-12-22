@@ -5,7 +5,7 @@ param(
                  'ResourceLeak', 'FormattingDisplay', 'Preferences', 'CustomizationTotals', 'SaveFailureDialog',
                  'AdapterSelection', 'SpeedUnits', 'ThemeColors', 'Anchors', 'Embedded', 'StartMenu',
                  'AllTaskbars', 'VerticalTaskbar', 'IdleRedraws', 'SessionEnd', 'UnreadableSettings',
-                 'SecondLaunch', 'MeterClick')]
+                 'SecondLaunch', 'MeterClick', 'MeterMenu', 'Keyboard', 'WindowPlacement', 'MeterText')]
     [string]$Check,
     # The architecture src\out\WinNetMeter.exe was built for; the PE checks assert it.
     # Defaults to this machine's, as build.bat does.
@@ -256,6 +256,28 @@ public static class WinNetMeterNative
         mi.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO));
         GetMonitorInfo(hMon, ref mi);
         return mi.rcMonitor;
+    }
+
+    public static RECT GetWorkArea(IntPtr hwnd)
+    {
+        MONITORINFO mi = new MONITORINFO();
+        mi.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO));
+        GetMonitorInfo(MonitorFromWindow(hwnd, 1), ref mi);
+        return mi.rcWork;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetMenuStringW(IntPtr menu, uint item, StringBuilder text, int maxCount, uint flags);
+    [DllImport("user32.dll")]
+    public static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
+
+    public static string MenuText(IntPtr menu, int position)
+    {
+        var text = new StringBuilder(128);
+        GetMenuStringW(menu, (uint)position, text, text.Capacity, 0x400);   // MF_BYPOSITION
+        return text.ToString();
     }
 
     private static WindowInfo Describe(IntPtr hwnd)
@@ -551,6 +573,24 @@ public static class WinNetMeterNative
         };
         return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
     }
+
+    // A real right-click, the same way, except that the cursor stays: the menu
+    // opens at it. The caller puts it back (SetCursorPos).
+    public static uint RightClickAt(int x, int y)
+    {
+        SetThreadDpiAwarenessContext(new IntPtr(-4));
+        var inputs = new INPUT[] { MouseAt(x, y, 0), MouseAt(x, y, 0x0008), MouseAt(x, y, 0x0010) };
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static POINT CursorPosition()
+    {
+        POINT point;
+        GetCursorPos(out point);
+        return point;
+    }
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int x, int y);
 
     // IMAGE_LOAD_CONFIG_DIRECTORY64.DependentLoadFlags of a PE32+ image (the
     // linker's /DEPENDENTLOADFLAG), or -1 when the image has no such field.
@@ -1059,6 +1099,12 @@ $testSettings = if ($Check -eq 'FormattingDisplay') {
 } elseif ($Check -eq 'StartMenu') {
     # Magenta "WWWW 0 GB/s" on both lines: a constant patch of unmistakable pixels.
     "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nDownloadColor=16711935`r`nUploadColor=16711935`r`nDownloadPrefix=x0057005700570057`r`nUploadPrefix=x0057005700570057`r`nMinimumSpeedUnit=GB/s`r`nDecimalPlaces=0`r`n"
+} elseif ($Check -eq 'MeterMenu') {
+    # Placed from the left edge, so that adding the tray icon does not move the meter.
+    "[General]`r`nShowTrayIcon=0`r`n[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nAnchor=left`r`nTaskbarOffset=200`r`n"
+} elseif ($Check -eq 'MeterText') {
+    # 30 pt is too tall for two lines on any taskbar. Magenta for pixel checks.
+    "[General]`r`nShowTrayIcon=0`r`n[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nFontSize=30.0`r`nMinimumSpeedUnit=MB/s`r`nDecimalPlaces=1`r`nDownloadColor=16711935`r`nUploadColor=16711935`r`n"
 } elseif ($Check -eq 'CustomizationTotals') {
     "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nDownloadPrefix=x0044003A`r`nUploadPrefix=x0055003A`r`nDownloadColor=1971210`r`nUploadColor=6592200`r`nFontFamily=Arial`r`nFontSize=11.0`r`nFontStyle=0`r`nTaskbarOffset=37`r`nMinimumSpeedUnit=GB/s`r`nDecimalPlaces=0`r`n[Totals]`r`nDownloaded=8388608`r`nUploaded=3145728`r`nSince=2024-02-29`r`n"
 } else {
@@ -1128,8 +1174,14 @@ try {
                 $_.Visible -and $_.Owner -eq [IntPtr]::Zero -and ($_.ExStyle -band $toolWindow) -eq 0
             })
             Assert-True ($altTabCandidates.Count -eq 0) 'A resting top-level window remains eligible for Alt+Tab'
+            # Decoding the icon's PNG images (above 150% scaling) keeps a codec DLL
+            # loaded, so a resting app, which shows its icon nowhere, does not load it.
+            Assert-True (@($session.Process.Modules | Where-Object ModuleName -ieq 'windowscodecs.dll').Count -eq 0) 'The resting app loaded the image codec'
             [void][WinNetMeterNative]::SendMessageW($overlay.Handle, 0x0203, [IntPtr]::Zero, [IntPtr]::Zero)
             Assert-True (Wait-WindowVisible $session $mainClass) 'Taskbar-meter activation did not show the unified window'
+            foreach ($size in @(@(-14, 'large'), @(-34, 'small'))) {
+                Assert-True ([WinNetMeterNative]::GetClassLongPtrW($main.Handle, $size[0]) -ne [IntPtr]::Zero) "The open window has no $($size[1]) icon"
+            }
             $shownMain = Get-AppWindow $session $mainClass
             Assert-True (($shownMain.ExStyle -band $toolWindow) -eq 0) 'Unified window is not a regular application window'
             [void][WinNetMeterNative]::SendMessageW($main.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -1364,6 +1416,19 @@ try {
             # (windows, icons, menus) exactly unchanged and GDI objects within 3,
             # which still catches any leak of one object per 150 ticks or faster.
             $process = $session.Process
+            # A foreground change anywhere on the desktop starts the overlay's 0.8 s
+            # re-raise timer, and a timer is a USER object (measured: +1, then -1). So
+            # take USER counts that two readings 0.9 s apart agree on.
+            $settledUserObjects = {
+                $last = -1
+                for ($attempt = 0; $attempt -lt 10; ++$attempt) {
+                    $now = [int][WinNetMeterNative]::GetGuiResources($process.Handle, 1)
+                    if ($now -eq $last) { break }
+                    $last = $now
+                    Start-Sleep -Milliseconds 900
+                }
+                $now
+            }
             $round = {
                 1..200 | ForEach-Object { [void][WinNetMeterNative]::SendMessageW($main.Handle, 0x0113, [IntPtr]1, [IntPtr]::Zero) }
                 Start-Sleep -Milliseconds 400   # the meter thread renders asynchronously
@@ -1373,12 +1438,12 @@ try {
             foreach ($mode in @('overlay', 'embedded')) {
                 if ($mode -eq 'embedded') { Set-EmbedMode $session $main.Handle $true }
                 & $round
+                $userBefore = & $settledUserObjects
                 $gdiBefore = [WinNetMeterNative]::GetGuiResources($process.Handle, 0)
-                $userBefore = [WinNetMeterNative]::GetGuiResources($process.Handle, 1)
                 $typesBefore = [WinNetMeterNative]::GdiCounts([uint32]$process.Id)
                 1..3 | ForEach-Object { & $round }
+                $userAfter = & $settledUserObjects
                 $gdiAfter = [WinNetMeterNative]::GetGuiResources($process.Handle, 0)
-                $userAfter = [WinNetMeterNative]::GetGuiResources($process.Handle, 1)
                 $typesAfter = [WinNetMeterNative]::GdiCounts([uint32]$process.Id)
                 Assert-True ($userAfter -eq $userBefore) "User objects changed ($mode): $userBefore -> $userAfter"
                 Assert-True (($gdiAfter - $gdiBefore) -le 3) ("GDI objects grew ({0}) {1} -> {2} over 600 ticks; by type before [{3}] after [{4}]" -f
@@ -1578,6 +1643,17 @@ try {
                 $live = @(Wait-Dialogs $session 1)
                 Close-Dialogs $live
                 Assert-True ($live.Count -eq 1) "Expected the live change to be reported in one dialog while the window was open, found $($live.Count)"
+
+                # Choosing an adapter is such a change too.
+                Assert-True (Wait-NoDialog $session) 'The live-change dialog did not close'
+                Set-ItemProperty -LiteralPath $settingsPath -Name IsReadOnly -Value $false
+                [void][WinNetMeterNative]::SendMessageW($main.Handle, 0x0111, [IntPtr](2018 -bor (1 -shl 16)), $unitCombo)
+                Set-ItemProperty -LiteralPath $settingsPath -Name IsReadOnly -Value $true
+                $adapterCombo = [WinNetMeterNative]::GetDlgItem($main.Handle, 101)
+                Assert-True ([WinNetMeterNative]::PostMessageW($main.Handle, 0x0111, [IntPtr](101 -bor (1 -shl 16)), $adapterCombo)) 'Adapter choice could not be posted'
+                $adapter = @(Wait-Dialogs $session 1)
+                Close-Dialogs $adapter
+                Assert-True ($adapter.Count -eq 1) "Expected the unsaved adapter choice to be reported in one dialog, found $($adapter.Count)"
                 'SAVE_FAILURE_DIALOG_OK'
             } finally {
                 Set-ItemProperty -LiteralPath $settingsPath -Name IsReadOnly -Value $false
@@ -1616,6 +1692,39 @@ try {
 
             Select-ComboItem $main.Handle $combo 101 0
             Assert-True ((Get-IniString 'Network' 'Adapter') -eq 'auto') 'Switching back to Automatic was not saved'
+
+            # Every usable adapter Windows shows is listed. The ones it hides ("Local Area
+            # Connection* 3", Teredo, ...) are only when they have carried traffic.
+            $listed = @(for ($i = 1; $i -lt $count; ++$i) { Get-ComboText $combo $i })
+            $types = @(6, 71, 117, 23, 53, 131, 243, 244)   # GetAdapters in network.cpp
+            $all = @(Get-NetAdapter -IncludeHidden | Where-Object InterfaceType -in $types)
+            $missing = @($all | Where-Object { -not $_.Hidden -and $_.Status -notin 'Disabled', 'Not Present' -and $_.Name -notin $listed } | ForEach-Object Name)
+            Assert-True ($missing.Count -eq 0) "Adapters missing from the list: $($missing -join ', ')"
+            $used = @(Get-NetAdapterStatistics -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.ReceivedBytes + $_.SentBytes -gt 0 } | ForEach-Object Name)
+            $noise = @($all | Where-Object { $_.Hidden -and $_.Name -in $listed -and $_.Name -notin $used } | ForEach-Object Name)
+            Assert-True ($noise.Count -eq 0) "Hidden, unused adapters in the list: $($noise -join ', ')"
+            "ADAPTER_LIST $($listed.Count) listed ($($listed -join ', ')); Windows has $($all.Count), hides $(@($all | Where-Object Hidden).Count)"
+
+            # A chosen adapter that is not there (unplugged, VPN down) is named rather than
+            # shown as an empty box, and stays chosen. "Ghost" is x0047 0068 006F 0073 0074.
+            Stop-TestApp $session
+            [IO.File]::WriteAllText($settingsPath, "[General]`r`nSettingsVersion=3`r`n[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`n[Network]`r`nAdapter=00FF00FF00000000`r`nAdapterName=x00470068006F00730074`r`n")
+            $session = Start-TestApp -KeepSettings
+            $main = Get-AppWindow $session $mainClass
+            $combo = [WinNetMeterNative]::GetDlgItem($main.Handle, 101)
+            $selected = [int][WinNetMeterNative]::SendMessageW($combo, 0x0147, [IntPtr]::Zero, [IntPtr]::Zero)
+            $text = if ($selected -ge 0) { Get-ComboText $combo $selected } else { '(nothing)' }
+            Assert-True ($text -eq 'Not connected: Ghost') "A missing adapter is shown as '$text'"
+            Select-ComboItem $main.Handle $combo 101 0
+            Assert-True ((Get-IniString 'Network' 'Adapter') -eq 'auto') 'Leaving a missing adapter for Automatic was not saved'
+            Select-ComboItem $main.Handle $combo 101 $selected
+            Assert-True ((Get-IniString 'Network' 'Adapter') -eq '00FF00FF00000000' -and
+                         (ConvertFrom-HexText (Get-IniString 'Network' 'AdapterName')) -eq 'Ghost') 'Choosing the missing adapter again did not keep its identity'
+            Select-ComboItem $main.Handle $combo 101 0
+            [void][WinNetMeterNative]::SendMessageW($main.Handle, 0x0111, [IntPtr](101 -bor (7 -shl 16)), $combo)   # CBN_DROPDOWN
+            $count = [int][WinNetMeterNative]::SendMessageW($combo, 0x0146, [IntPtr]::Zero, [IntPtr]::Zero)
+            $left = @(0..($count - 1) | ForEach-Object { Get-ComboText $combo $_ } | Where-Object { $_ -like 'Not connected*' })
+            Assert-True ($left.Count -eq 0) 'The missing adapter is still offered after switching to Automatic'
             'ADAPTER_SELECTION_OK'
         }
         'SpeedUnits' {
@@ -2076,6 +2185,187 @@ try {
                 "METER_CLICK $mode at ($x,$y) opened the window"
             }
             'METER_CLICK_OK'
+        }
+        'MeterMenu' {
+            # A real right-click on the meter opens the app's menu, the one the tray icon
+            # has. Without a tray icon (as this check starts) the meter is the only way
+            # into the app, so the menu must not offer to hide it.
+            $main = Get-AppWindow $session $mainClass
+            $waitMenu = {
+                param([bool]$Open)
+                $deadline = [Environment]::TickCount + 3000
+                do {
+                    $found = @([WinNetMeterNative]::GetWindows([uint32]$session.Process.Id) | Where-Object { $_.ClassName -eq '#32768' -and $_.Visible })
+                    if (($found.Count -gt 0) -eq $Open) { return $(if ($Open) { $found[0].Handle } else { [IntPtr]::Zero }) }
+                    Start-Sleep -Milliseconds 25
+                } while ([Environment]::TickCount -lt $deadline)
+                throw "The menu did not $(if ($Open) { 'open' } else { 'close' })"
+            }
+            $readMenu = {
+                param([string]$From)
+                $menu = [WinNetMeterNative]::SendMessageW((& $waitMenu $true), 0x01E1, [IntPtr]::Zero, [IntPtr]::Zero)   # MN_GETHMENU
+                Assert-True ($menu -ne [IntPtr]::Zero) 'The menu has no handle'
+                # A menu whose app is not in the foreground stays open when the user clicks elsewhere.
+                $owner = [WinNetMeterNative]::ProcessOf([WinNetMeterNative]::GetForegroundWindow())
+                Assert-True ($owner -eq $session.Process.Id) "The menu from $From opened without the foreground"
+                $texts = @(0..([WinNetMeterNative]::GetMenuItemCount($menu) - 1) | ForEach-Object { [WinNetMeterNative]::MenuText($menu, $_) })
+                Assert-True (($texts -join '|') -eq 'Open WinNetMeter||Show taskbar meter||Exit') "Unexpected menu from ${From}: $($texts -join '|')"
+                $state = [WinNetMeterNative]::GetMenuState($menu, 2, 0x400)
+                [pscustomobject]@{ Checked = ($state -band 8) -ne 0; Enabled = ($state -band 3) -eq 0 }
+            }
+            # Posted, so that no key can end up in another program: the menu's loop reads
+            # every key message of its thread.
+            $press = {
+                param([int[]]$Keys)
+                foreach ($key in $Keys) { [void][WinNetMeterNative]::PostMessageW($main.Handle, 0x0100, [IntPtr]$key, [IntPtr]1) }
+                [void](& $waitMenu $false)
+            }
+            $down = 0x28; $enter = 0x0D; $escape = 0x1B
+            $cursor = [WinNetMeterNative]::CursorPosition()
+            try {
+                foreach ($embedded in @($false, $true)) {
+                    $mode = if ($embedded) { 'embedded' } else { 'overlay' }
+                    if ($embedded) { Set-EmbedMode $session $main.Handle $true }
+                    $meter = if ($embedded) { Get-EmbeddedMeter $session } else { Get-AppWindow $session 'WinNetMeterOverlay' }
+                    # Inside the 4 px left padding, at the top: never text.
+                    $rightClick = { Assert-True ([WinNetMeterNative]::RightClickAt($meter.Rect.Left + 1, $meter.Rect.Top + 1) -eq 3) 'SendInput did not take the click' }
+                    & $rightClick
+                    $item = & $readMenu "the $mode meter"
+                    Assert-True ($item.Checked -and -not $item.Enabled) "Without a tray icon the $mode meter's menu can hide the meter"
+                    & $press @($escape)
+                    Assert-True (-not (Get-AppWindow $session $mainClass).Visible) 'Leaving the menu with Esc opened the window'
+
+                    & $rightClick
+                    [void](& $waitMenu $true)
+                    & $press @($down, $enter)
+                    Assert-True (Wait-WindowVisible $session $mainClass) "'Open WinNetMeter' from the $mode meter did not open the window"
+                    [void][WinNetMeterNative]::SendMessageW($main.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
+                    "METER_MENU $mode ok"
+                }
+
+                # With a tray icon the meter can be hidden, and shown again from the icon's menu.
+                [void][WinNetMeterNative]::SendMessageW([WinNetMeterNative]::GetDlgItem($main.Handle, 2022), 0x00F1, [IntPtr]1, [IntPtr]::Zero)
+                [void][WinNetMeterNative]::SendMessageW($main.Handle, 0x0111, [IntPtr]2005, [IntPtr]::Zero)
+                Assert-True (Wait-IniInt 'General' 'ShowTrayIcon' 1) 'The tray icon was not turned on'
+                Assert-True (Wait-MeterMode $session $true) 'The meter is not up'
+                $meter = Get-EmbeddedMeter $session
+                & $rightClick
+                $item = & $readMenu 'the meter'
+                Assert-True ($item.Checked -and $item.Enabled) 'With a tray icon the meter cannot be hidden from its menu'
+                & $press @($down, $down, $enter)
+                Assert-True (Wait-IniInt 'Overlay' 'ShowWidget' 0) 'Hiding the meter was not saved'
+                Assert-True (Wait-Meters $session 0) 'The meter is still there'
+                Assert-True (@(Get-EmbeddedMeters $session.Process).Count -eq 0) 'The embedded meter is still there'
+                [void][WinNetMeterNative]::PostMessageW($main.Handle, 0x8001, [IntPtr]1, [IntPtr]0x0205)   # the tray icon's WM_RBUTTONUP
+                [void](& $waitMenu $true)
+                & $press @($down, $down, $enter)
+                Assert-True (Wait-MeterMode $session $true) 'The tray menu did not bring the meter back'
+                'METER_MENU_OK'
+            } finally {
+                [void][WinNetMeterNative]::SetCursorPos($cursor.X, $cursor.Y)
+            }
+        }
+        'Keyboard' {
+            # Enter presses Apply and Esc closes the window, as in any settings dialog. The
+            # keys are posted to a field, so they take the app's own route (IsDialogMessage).
+            $main = Get-AppWindow $session $mainClass
+            $overlay = Get-AppWindow $session 'WinNetMeterOverlay'
+            [void][WinNetMeterNative]::SendMessageW($overlay.Handle, 0x0203, [IntPtr]::Zero, [IntPtr]::Zero)
+            Assert-True (Wait-WindowVisible $session $mainClass) 'The window did not open'
+            $field = [WinNetMeterNative]::GetDlgItem($main.Handle, 2028)
+            $box = [WinNetMeterNative]::GetDlgItem($main.Handle, 2036)
+            foreach ($on in @(1, 0)) {
+                [void][WinNetMeterNative]::SendMessageW($box, 0x00F1, [IntPtr]$on, [IntPtr]::Zero)
+                [void][WinNetMeterNative]::PostMessageW($field, 0x0100, [IntPtr]0x0D, [IntPtr]1)
+                Assert-True (Wait-IniInt 'Overlay' 'AllTaskbars' $on) "Enter did not apply a changed check box ($on)"
+            }
+            Assert-True (Get-AppWindow $session $mainClass).Visible 'Enter closed the window'
+
+            # Esc closes without applying, like the title bar's X.
+            [void][WinNetMeterNative]::SendMessageW($box, 0x00F1, [IntPtr]1, [IntPtr]::Zero)
+            [void][WinNetMeterNative]::PostMessageW($field, 0x0100, [IntPtr]0x1B, [IntPtr]1)
+            Assert-True (Wait-WindowVisible $session $mainClass $false) 'Esc did not close the window'
+            Assert-True (-not $session.Process.HasExited) 'Esc ended the app'
+            Assert-True ((Get-IniString 'Overlay' 'AllTaskbars') -eq '0') 'Esc applied a changed check box'
+            [void][WinNetMeterNative]::SendMessageW($overlay.Handle, 0x0203, [IntPtr]::Zero, [IntPtr]::Zero)
+            Assert-True (Wait-WindowVisible $session $mainClass) 'The window did not open again'
+            Assert-True ([int][WinNetMeterNative]::SendMessageW($box, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq 0) 'The abandoned change is still shown'
+            'KEYBOARD_OK'
+        }
+        'WindowPlacement' {
+            # Wherever the hidden window was left (a monitor that is gone, its buttons under
+            # the taskbar), it opens inside the work area.
+            $main = Get-AppWindow $session $mainClass
+            $overlay = Get-AppWindow $session 'WinNetMeterOverlay'
+            $monitor = [WinNetMeterNative]::GetMonitorRect([WinNetMeterNative]::TaskbarWindow())
+            $work = [WinNetMeterNative]::GetWorkArea([WinNetMeterNative]::TaskbarWindow())
+            $width = $main.Rect.Right - $main.Rect.Left
+            $height = $main.Rect.Bottom - $main.Rect.Top
+            $places = [ordered]@{
+                'right of the screen' = @(($monitor.Right + 300), 100)
+                'above the screen'    = @(100, ($monitor.Top - $height - 300))
+                'under the taskbar'   = @(($monitor.Right - $width), ($monitor.Bottom - $height))
+            }
+            foreach ($place in $places.Keys) {
+                [void][WinNetMeterNative]::SetWindowPos($main.Handle, [IntPtr]::Zero, $places[$place][0], $places[$place][1], 0, 0, 0x0015)   # NOSIZE | NOZORDER | NOACTIVATE
+                [void][WinNetMeterNative]::SendMessageW($overlay.Handle, 0x0203, [IntPtr]::Zero, [IntPtr]::Zero)
+                Assert-True (Wait-WindowVisible $session $mainClass) 'The window did not open'
+                # On a screen smaller than the window only its top left corner can be inside.
+                $deadline = [Environment]::TickCount + 2000
+                do {
+                    $r = (Get-AppWindow $session $mainClass).Rect
+                    $inside = $r.Left -ge $work.Left -and $r.Top -ge $work.Top -and
+                              ($r.Right -le $work.Right -or $r.Left -eq $work.Left) -and ($r.Bottom -le $work.Bottom -or $r.Top -eq $work.Top)
+                    if (-not $inside) { Start-Sleep -Milliseconds 50 }
+                } while (-not $inside -and [Environment]::TickCount -lt $deadline)
+                Assert-True $inside ("Left {0}, the window opened at [{1},{2},{3},{4}], outside the work area [{5},{6},{7},{8}]" -f
+                    $place, $r.Left, $r.Top, $r.Right, $r.Bottom, $work.Left, $work.Top, $work.Right, $work.Bottom)
+                [void][WinNetMeterNative]::SendMessageW($main.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+            'WINDOW_PLACEMENT_OK'
+        }
+        'MeterText' {
+            # The meter's text is never cut off: a font too tall for two lines is shrunk to
+            # fit, and lines too long for the default box (long prefixes) widen it.
+            $band = { param($r, [int]$left, [int]$top, [int]$right, [int]$bottom)
+                $b = $r; $b.Left = $left; $b.Top = $top; $b.Right = $right; $b.Bottom = $bottom
+                [WinNetMeterNative]::CountScreenPixels($b, 255, 0, 255, 40) }
+            foreach ($case in @('tall', 'long')) {
+                if ($case -eq 'long') {
+                    # "Download speed" and "Upload speed" at 10 pt.
+                    Stop-TestApp $session
+                    $session = Start-TestApp ("[General]`r`nShowTrayIcon=0`r`n[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nFontSize=10.0`r`nMinimumSpeedUnit=MB/s`r`nDecimalPlaces=1`r`nDownloadColor=16711935`r`nUploadColor=16711935`r`n" +
+                        "DownloadPrefix=x0044006F0077006E006C006F00610064002000730070006500650064`r`nUploadPrefix=x00550070006C006F00610064002000730070006500650064`r`n")
+                }
+                $main = Get-AppWindow $session $mainClass
+                foreach ($embedded in @($false, $true)) {
+                    if ($embedded) { Set-EmbedMode $session $main.Handle $true }
+                    $mode = if ($embedded) { 'embedded' } else { 'overlay' }
+                    [void](Wait-MeterPixels $session $embedded 100)
+                    $r = (& { if ($embedded) { Get-EmbeddedMeter $session } else { Get-AppWindow $session 'WinNetMeterOverlay' } }).Rect
+                    $dpi = [WinNetMeterNative]::GetDpiForWindow([WinNetMeterNative]::TaskbarWindow())
+                    $scale = { param([int]$value) [int][Math]::Floor(($value * $dpi + 48) / 96) }
+                    $middle = $r.Top + [Math]::Floor(($r.Bottom - $r.Top) / 2)
+                    $upper = & $band $r $r.Left $r.Top $r.Right $middle
+                    $lower = & $band $r $r.Left $middle $r.Right $r.Bottom
+                    Assert-True ($upper -ge 40 -and $lower -ge 40) "Only $upper and $lower text pixels on the $mode meter ($case)"
+                    if ($case -eq 'tall') {
+                        # Each line keeps its first and last pixel row blank; ink there means it is cut.
+                        $edges = @($r.Top, ($middle - 1), $middle, ($r.Bottom - 1))
+                        $cut = ($edges | ForEach-Object { & $band $r $r.Left $_ $r.Right ($_ + 1) } | Measure-Object -Sum).Sum
+                        Assert-True ($cut -eq 0) "A 30 pt font is cut off at the edge of a line on the $mode meter ($cut pixels)"
+                        Assert-True (($r.Right - $r.Left) -ge (& $scale 132)) "The $mode meter is narrower than its default box"
+                    } else {
+                        # The box is sized for four digits, so at this speed the end of the text's room is blank.
+                        $end = $r.Right - (& $scale 4)
+                        $cut = & $band $r ($end - (& $scale 6)) $r.Top $end $r.Bottom
+                        Assert-True ($cut -eq 0) "A long line is cut off at the end of the $mode meter ($cut pixels)"
+                        Assert-True (($r.Right - $r.Left) -gt (& $scale 132)) "The $mode meter did not widen for a long line"
+                    }
+                    "METER_TEXT $case, ${mode}: $($r.Right - $r.Left)x$($r.Bottom - $r.Top) px, nothing cut off"
+                }
+            }
+            'METER_TEXT_OK'
         }
         'IdleRedraws' {
             # A render that would draw the same picture skips the drawing: with text

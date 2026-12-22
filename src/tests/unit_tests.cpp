@@ -387,14 +387,35 @@ void TestTaskbarOffsetSettings() {
 void TestLiveAdapters() {
     AdapterInfo list[64];
     int count = GetAdapters(list, 64);
+    NET_LUID route = {};
+    GetDefaultRouteLuid(&route);
     printf("INFO: Found %d physical/VPN adapter(s)\n", count);
     for (int i = 0; i < count; ++i) {
-        wprintf(L"  [%d] LUID: 0x%llx, IfIndex: %lu, Type: %lu, Name: %s\n",
-                i, list[i].luid.Value, list[i].ifIndex, list[i].type, list[i].name);
+        wprintf(L"  [%d] LUID: 0x%llx, IfIndex: %lu, Type: %lu, Name: %s%s\n",
+                i, list[i].luid.Value, list[i].ifIndex, list[i].type, list[i].name, list[i].hidden ? L" (hidden)" : L"");
         assert(list[i].luid.Value != 0);
         assert(wcslen(list[i].name) > 0);
+        assert(!list[i].hidden || list[i].luid.Value != route.Value);   // the one in use is always listed
     }
     printf("PASS: TestLiveAdapters\n");
+}
+
+void TestHiddenAdapters() {
+    // Names and states from Windows 11, where this rule hides exactly what
+    // Get-NetAdapter marks as hidden (13 of 16 adapters).
+    assert(IsHiddenAdapter(L"Local Area Connection* 3", IfOperStatusDown, 0));      // WAN Miniport (L2TP)
+    assert(IsHiddenAdapter(L"Local Area Connection* 6", IfOperStatusUp, 0));        // WAN Miniport (IP)
+    assert(IsHiddenAdapter(L"LAN-Verbindung* 1", IfOperStatusDown, 0));             // the same, in German
+    assert(IsHiddenAdapter(L"Teredo Tunneling Pseudo-Interface", IfOperStatusNotPresent, 0));
+    // A choice even while disconnected or idle.
+    assert(!IsHiddenAdapter(L"Ethernet", IfOperStatusUp, 0));
+    assert(!IsHiddenAdapter(L"Wi-Fi", IfOperStatusDown, 0));
+    assert(!IsHiddenAdapter(L"vEthernet (WSL)", IfOperStatusUp, 0));
+    // Whatever has carried traffic is worth metering, hidden by Windows or not.
+    assert(!IsHiddenAdapter(L"Local Area Connection* 10", IfOperStatusUp, 4096));   // a mobile hotspot
+    assert(!IsHiddenAdapter(L"Dock Ethernet", IfOperStatusNotPresent, 1));
+    assert(!IsHiddenAdapter(nullptr, IfOperStatusUp, 0));
+    printf("PASS: TestHiddenAdapters\n");
 }
 
 // Helper to simulate one icon lifecycle
@@ -920,6 +941,57 @@ void TestMeterAnchors() {
     printf("PASS: TestMeterAnchors (mirrored)\n");
 }
 
+void TestMeterTextWidth() {
+    // Text that needs more than the 132 px box widens it, away from what the
+    // meter is next to. Text that fits leaves the box alone.
+    TaskbarLayout bottom = {};
+    bottom.taskbar = { 0, 1032, 1920, 1080 };
+    bottom.edge = ABE_BOTTOM;
+    bottom.tray = { 1650, 1032, 1920, 1080 };
+    bottom.apps = { 700, 1032, 1220, 1080 };
+    for (MeterAnchor anchor : { MeterAnchor::Legacy, MeterAnchor::BesideTray, MeterAnchor::AfterApps, MeterAnchor::LeftEdge }) {
+        const RECT box = CalculateAnchoredMeterRect(bottom, 96, anchor, 0);
+        const RECT fits = CalculateAnchoredMeterRect(bottom, 96, anchor, 0, 0, 132);
+        assert(EqualRect(&fits, &box));
+        const RECT wide = CalculateAnchoredMeterRect(bottom, 96, anchor, 0, 0, 180);
+        assert(wide.right - wide.left == 180 && wide.top == box.top && wide.bottom == box.bottom);
+        const bool growsLeft = anchor == MeterAnchor::Legacy || anchor == MeterAnchor::BesideTray;
+        assert(growsLeft ? wide.right == box.right : wide.left == box.left);
+    }
+    // On a mirrored taskbar it grows away from the tray too.
+    TaskbarLayout mirrored = bottom;
+    mirrored.tray = { 0, 1032, 270, 1080 };
+    RECT r = CalculateAnchoredMeterRect(mirrored, 96, MeterAnchor::BesideTray, 0, 0, 180);
+    assert(r.left == 274 && r.right == 454);
+    // Never past the taskbar, whatever the text.
+    r = CalculateAnchoredMeterRect(bottom, 96, MeterAnchor::BesideTray, 0, 0, 5000);
+    assert(r.left == 2 && r.right == 1918);
+    // A stacked meter is as wide as its taskbar already.
+    TaskbarLayout left = {};
+    left.taskbar = { 0, 0, 48, 1040 };
+    left.edge = ABE_LEFT;
+    r = CalculateAnchoredMeterRect(left, 96, MeterAnchor::BesideTray, 0, 64, 90);
+    assert(r.left == 2 && r.right == 46 && r.bottom - r.top == 64);
+    printf("PASS: TestMeterTextWidth\n");
+}
+
+void TestMoveRectInside() {
+    const RECT work = { 0, 0, 1920, 1032 };   // a taskbar below
+    auto moved = [&](RECT window, RECT expected) {
+        const RECT result = MoveRectInside(window, work);
+        return EqualRect(&result, &expected) != FALSE;
+    };
+    assert(moved({ 100, 200, 830, 790 }, { 100, 200, 830, 790 }));         // inside: stays
+    assert(moved({ 2500, 200, 3230, 790 }, { 1190, 200, 1920, 790 }));     // left on a monitor to the right
+    assert(moved({ -900, -700, -170, -110 }, { 0, 0, 730, 590 }));         // above and to the left
+    assert(moved({ 595, 460, 1325, 1050 }, { 595, 442, 1325, 1032 }));     // its buttons under the taskbar
+    assert(moved({ 50, 60, 2050, 1260 }, { 0, 0, 2000, 1200 }));           // too large: title bar in reach
+    const RECT second = { -1920, 40, 0, 1080 };                            // left monitor, taskbar on top
+    const RECT result = MoveRectInside({ -2000, 0, -1270, 590 }, second);
+    assert(result.left == -1920 && result.top == 40 && result.right == -1190 && result.bottom == 630);
+    printf("PASS: TestMoveRectInside\n");
+}
+
 void TestAnchorSettings() {
     const wchar_t* path = L".\\test_anchor_settings.ini";
     AppSettings defaults;
@@ -1165,32 +1237,112 @@ void TestFittingFont() {
         return result;
     };
 
-    // Plenty of room: the requested size, unchanged.
-    int row = 0;
-    HFONT font = CreateFittingFont(base, 8, lines, 2, 2000, &row);
-    assert(font && row > 0);
+    // Plenty of room: the requested size, unchanged. The width of the widest
+    // line comes back with it; the meter's box is sized from that.
+    FittedFont fitted = CreateFittingFont(base, 8, lines, 2, 2000);
+    assert(fitted.font && fitted.lineHeight > 0);
     LOGFONTW chosen = {};
-    GetObjectW(font, sizeof(chosen), &chosen);
+    GetObjectW(fitted.font, sizeof(chosen), &chosen);
     assert(chosen.lfHeight == -40);
-    const int full = widest(font);
-    DeleteObject(font);
+    const int full = widest(fitted.font);
+    assert(fitted.textWidth == full);
+    DeleteObject(fitted.font);
 
     // Half the room: shrinks until every line fits, and not much further.
-    font = CreateFittingFont(base, 8, lines, 2, full / 2, &row);
-    assert(font);
-    assert(widest(font) <= full / 2);
-    GetObjectW(font, sizeof(chosen), &chosen);
+    fitted = CreateFittingFont(base, 8, lines, 2, full / 2);
+    assert(fitted.font);
+    assert(widest(fitted.font) <= full / 2);
+    assert(fitted.textWidth == widest(fitted.font));
+    GetObjectW(fitted.font, sizeof(chosen), &chosen);
     assert(chosen.lfHeight <= -16 && chosen.lfHeight > -40);
-    DeleteObject(font);
+    DeleteObject(fitted.font);
 
     // No room at all: the minimum size rather than nothing.
-    font = CreateFittingFont(base, 8, lines, 2, 5, &row);
-    assert(font);
-    GetObjectW(font, sizeof(chosen), &chosen);
+    fitted = CreateFittingFont(base, 8, lines, 2, 5);
+    assert(fitted.font);
+    GetObjectW(fitted.font, sizeof(chosen), &chosen);
     assert(chosen.lfHeight == -8);
-    DeleteObject(font);
+    DeleteObject(fitted.font);
     DeleteDC(dc);
     printf("PASS: TestFittingFont\n");
+}
+
+// The rows of a drawn line that have any ink, from the top of the line.
+static void DrawnInk(HFONT font, const std::wstring& line, int* top, int* bottom) {
+    const int width = 1200, height = 300, margin = 100;
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    assert(dc && bitmap && bits);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    memset(bits, 0, static_cast<size_t>(width) * height * 4);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    RECT rect = { 20, margin, width, height };
+    DrawTextW(dc, line.c_str(), -1, &rect, DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+    GdiFlush();
+    *top = height;
+    *bottom = 0;
+    for (int y = 0; y < height; ++y) {
+        const BYTE* row = static_cast<const BYTE*>(bits) + static_cast<size_t>(y) * width * 4;
+        for (int x = 0; x < width; ++x) {
+            if (!row[x * 4 + 1]) continue;
+            if (y - margin < *top) *top = y - margin;
+            *bottom = y - margin + 1;
+        }
+    }
+    SelectObject(dc, oldFont);
+    SelectObject(dc, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+
+void TestTextInk() {
+    // Two lines share the meter's box, so a font is also fitted to the height of
+    // its letters, and each line placed by them. Checked against what GDI draws.
+    const std::wstring line = L"â†“  Download: 8888.88 KMGB/s bps";
+    LOGFONTW base = {};
+    base.lfQuality = ANTIALIASED_QUALITY;
+    for (const wchar_t* face : { L"Segoe UI", L"Arial", L"Verdana", L"Consolas", L"Times New Roman" }) {
+        for (int weight : { FW_REGULAR, FW_BOLD }) {
+            for (int row : { 18, 20, 25, 30, 40, 60 }) {   // half a meter's box at 100% to 300%
+                for (int size : { 11, 16, 24, 40, 120 }) {
+                    wcscpy_s(base.lfFaceName, face);
+                    base.lfWeight = weight;
+                    base.lfHeight = -size;
+                    const FittedFont fitted = CreateFittingFont(base, 8, &line, 1, 5000, row - 2);
+                    assert(fitted.font);
+                    LOGFONTW chosen = {};
+                    GetObjectW(fitted.font, sizeof(chosen), &chosen);
+                    // Shrunk only when it has to be, and then not much: letters take
+                    // up at most about the font's nominal height.
+                    assert(-chosen.lfHeight <= size && -chosen.lfHeight >= min(size, row * 3 / 4));
+
+                    int top = 0, bottom = 0;
+                    DrawnInk(fitted.font, line, &top, &bottom);
+                    const int y = PlaceLineInRow(row, fitted.lineHeight, fitted.inkTop, fitted.inkBottom);
+                    assert(y + top >= 0 && y + bottom <= row);   // nothing is cut off
+                    DeleteObject(fitted.font);
+                }
+            }
+        }
+    }
+    printf("PASS: TestTextInk\n");
+
+    // Centred when that shows every letter, even if the line is taller than the row.
+    assert(PlaceLineInRow(60, 40, 8, 38) == 10);
+    assert(PlaceLineInRow(60, 64, 14, 60) == -2);
+    // Else moved as little as possible: up off the last pixel, or down off the first.
+    assert(PlaceLineInRow(60, 80, 21, 77) == -18);
+    assert(PlaceLineInRow(60, 80, 10, 60) == -9);
+    printf("PASS: TestTextInk (placement)\n");
 }
 
 // Test 7: Taskbar-relative placement across edges, negative coordinates, and DPI
@@ -1601,6 +1753,7 @@ int main() {
     TestSpeedFormattingSettings();
     TestTaskbarOffsetSettings();
     TestLiveAdapters();
+    TestHiddenAdapters();
     TestGdiResourceLeakCheck();
     TestAdapterRebindAndNoFallback();
     TestChooseAdapter();
@@ -1614,6 +1767,8 @@ int main() {
     TestDefaultRouteLookup();
     TestTaskbarPlacement();
     TestMeterAnchors();
+    TestMeterTextWidth();
+    TestMoveRectInside();
     TestAnchorSettings();
     TestEmbedSetting();
     TestAllTaskbarsSetting();
@@ -1621,6 +1776,7 @@ int main() {
     TestStackedSpeedText();
     TestStackedMeterGeometry();
     TestFittingFont();
+    TestTextInk();
     TestOverlayAlphaComposition();
     TestFullscreenDetection();
     TestByteTotals();

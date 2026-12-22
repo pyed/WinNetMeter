@@ -15,6 +15,7 @@
 #include <string>
 #include "network.h"
 #include "meter.h"
+#include "overlay.h"
 #include "render.h"
 #include "settings.h"
 #include "version.h"
@@ -25,6 +26,7 @@ enum {
     ID_SETTINGS_SAVE_TIMER = 2,
     WM_TRAYICON = WM_APP + 1,
     WM_OPEN_FROM_METER = WM_APP + 2,   // posted by the meter thread on double-click, and by a second launch
+    WM_MENU_FROM_METER = WM_APP + 3,   // posted by the meter thread on right-click
 
     // Main window control IDs
     ID_COMBO_IF = 101,
@@ -320,6 +322,7 @@ static void UpdateMeter() {
     state.fontFamily = g_settings.fontFamily;
     state.fontSize = g_settings.fontSize;
     state.fontStyle = g_settings.fontStyle;
+    state.bits = g_settings.speedBits != 0;
     state.anchor = g_settings.meterAnchor;
     state.taskbarOffset = g_settings.taskbarOffset;
     state.embedded = g_settings.embedInTaskbar != 0;
@@ -611,7 +614,7 @@ static void SelectCurrentAdapterInCombo() {
     int selection = -1;
     if (g_settings.adapterAuto) {
         selection = 0;
-    } else if (g_selectedLuid.Value != 0) {
+    } else {
         for (int i = 0; i < g_comboLuidCount; ++i) {
             if (g_comboLuids[i].Value == g_selectedLuid.Value) {
                 selection = i + 1;
@@ -639,6 +642,14 @@ static void RefreshAutomaticItem() {
     SendMessageW(g_combo, CB_SETCURSEL, static_cast<WPARAM>(selection), 0);
 }
 
+static void AddAdapterItem(const wchar_t* name, NET_LUID luid) {
+    int item = static_cast<int>(SendMessageW(g_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name)));
+    if (item >= 1 && item <= static_cast<int>(_countof(g_comboLuids))) {
+        g_comboLuids[item - 1] = luid;
+        g_comboLuidCount = max(g_comboLuidCount, item);
+    }
+}
+
 static void PopulateAdapters() {
     AdapterInfo list[64];
     int count = GetAdapters(list, 64);
@@ -648,12 +659,16 @@ static void PopulateAdapters() {
     BuildAutomaticLabel(label, _countof(label));
     SendMessageW(g_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
     g_comboLuidCount = 0;
+    const bool manual = !g_settings.adapterAuto;
     for (int i = 0; i < count; ++i) {
-        int item = static_cast<int>(SendMessageW(g_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(list[i].name)));
-        if (item >= 1 && item <= static_cast<int>(_countof(g_comboLuids))) {
-            g_comboLuids[item - 1] = list[i].luid;
-            g_comboLuidCount = max(g_comboLuidCount, item);
-        }
+        const bool chosen = manual && list[i].luid.Value == g_selectedLuid.Value;
+        if (!list[i].hidden || chosen) AddAdapterItem(list[i].name, list[i].luid);
+    }
+    if (manual && g_selectedLuid.Value == 0 && g_settings.adapterAlias[0]) {
+        // The chosen adapter is unplugged, or its VPN is down: say so rather than
+        // show an empty box. The state comes first because long names are cut off.
+        _snwprintf_s(label, _countof(label), _TRUNCATE, L"Not connected: %s", g_settings.adapterAlias);
+        AddAdapterItem(label, NET_LUID{});
     }
     SelectCurrentAdapterInCombo();
 }
@@ -739,13 +754,15 @@ static void OnComboSelectionChanged() {
     } else if (sel >= 1 && sel <= g_comboLuidCount) {
         target = g_comboLuids[sel - 1];
         g_settings.adapterAuto = 0;
-        g_settings.adapterLuid = target.Value;
-        // Item text is the adapter alias (at most 127 characters, see AdapterInfo::name).
-        SendMessageW(g_combo, CB_GETLBTEXT, sel, reinterpret_cast<LPARAM>(g_settings.adapterAlias));
+        if (target.Value != 0) {   // else the "Not connected" item: keep what is saved
+            g_settings.adapterLuid = target.Value;
+            // Item text is the adapter alias (at most 127 characters, see AdapterInfo::name).
+            SendMessageW(g_combo, CB_GETLBTEXT, sel, reinterpret_cast<LPARAM>(g_settings.adapterAlias));
+        }
     } else {
         return;
     }
-    PersistSettingsNow();
+    const bool saved = PersistSettingsNow();
 
     if (target.Value != g_selectedLuid.Value) {
         SetMeteredAdapter(target, true);   // the user picked another adapter: new session
@@ -754,12 +771,35 @@ static void OnComboSelectionChanged() {
         UpdateTrayIcon();
         UpdateMeter();
     }
+    ReportLiveSaveFailure(saved);
+}
+
+// The window may have been left on a monitor that is gone, or be centred on a
+// small screen with its buttons under the taskbar.
+static void MoveIntoWorkArea(HWND hwnd) {
+    RECT window = {};
+    MONITORINFO monitor = { sizeof(monitor) };
+    if (!GetWindowRect(hwnd, &window) ||
+        !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        return;
+    }
+    const RECT target = MoveRectInside(window, monitor.rcWork);
+    if (EqualRect(&target, &window)) return;
+    SetWindowPos(hwnd, nullptr, target.left, target.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 static void ShowMainWindow() {
     if (g_hwndMain) {
-        if (!IsWindowVisible(g_hwndMain)) RefreshSettingsControls();
+        const bool opening = !IsWindowVisible(g_hwndMain);
+        if (opening) RefreshSettingsControls();
+        // The icon waits until there is a window to show it on: at more than 150%
+        // scaling it is a PNG image, and decoding one keeps a codec DLL loaded.
+        if (!GetClassLongPtrW(g_hwndMain, GCLP_HICON)) {
+            SetClassLongPtrW(g_hwndMain, GCLP_HICON,
+                             reinterpret_cast<LONG_PTR>(LoadIconW(g_hInst, MAKEINTRESOURCEW(1))));
+        }
         ShowWindow(g_hwndMain, IsIconic(g_hwndMain) ? SW_RESTORE : SW_SHOW);
+        if (opening) MoveIntoWorkArea(g_hwndMain);
         SetForegroundWindow(g_hwndMain);
         // Surface a background save failure once the user is actually looking.
         if (g_settingsSaveFailed || (g_settingsLoadFailed && !g_settingsLoadFailureShown)) {
@@ -1187,6 +1227,42 @@ static bool HandleSettingsCommand(HWND hwnd, int id, int code) {
     return true;
 }
 
+// The menu of the tray icon and of the taskbar meter, at the cursor.
+static void ShowAppMenu(HWND hwnd) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    // Without a tray icon the meter is all there is to click, so it cannot be hidden here.
+    const UINT meterState = (g_settings.showWidget ? MF_CHECKED : MF_UNCHECKED) |
+                            (g_settings.showTrayIcon ? MF_ENABLED : MF_GRAYED);
+    AppendMenuW(menu, MF_STRING, ID_TRAY_SHOW, L"Open WinNetMeter");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | meterState, ID_TRAY_TOGGLE_WIDGET, L"Show taskbar meter");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"Exit");
+    SetMenuDefaultItem(menu, ID_TRAY_SHOW, FALSE);   // what a double-click does
+
+    // A menu only closes on a click elsewhere if its window is in the foreground,
+    // and needs a message after it to close at once (TrackPopupMenu's remarks).
+    POINT cursor = {};
+    GetCursorPos(&cursor);
+    SetForegroundWindow(hwnd);
+    const int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                       cursor.x, cursor.y, 0, hwnd, nullptr);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+
+    if (command == ID_TRAY_SHOW) {
+        ShowMainWindow();
+    } else if (command == ID_TRAY_TOGGLE_WIDGET) {
+        g_settings.showWidget = !g_settings.showWidget;
+        PersistSettingsNow();
+        UpdateMeter();
+        if (IsWindowVisible(hwnd)) RefreshSettingsControls();
+    } else if (command == ID_TRAY_EXIT) {
+        DestroyWindow(hwnd);
+    }
+}
+
 // ---- Main Window Procedure ---------------------------------------------------
 static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_uTaskbarCreatedMsg && g_uTaskbarCreatedMsg != 0) {
@@ -1200,7 +1276,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
         g_hwndMain = hwnd;
         // Without the meter thread the app still runs, reachable from the tray.
-        StartMeterHost(hwnd, WM_OPEN_FROM_METER);
+        StartMeterHost(hwnd, WM_OPEN_FROM_METER, WM_MENU_FROM_METER);
         UpdateSpeedValues(0, 0);
 
         auto mkLabel = [&](const wchar_t* text, int id, UINT ss) {
@@ -1270,6 +1346,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == ID_AUTHOR_LINK && code == STN_CLICKED) {
             // Not on STN_DBLCLK: a double-click also sends STN_CLICKED first.
             ShellExecuteW(nullptr, L"open", L"https://github.com/pyed/WinNetMeter", nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (id == IDCANCEL) {   // Esc, from IsDialogMessage
+            SendMessageW(hwnd, WM_CLOSE, 0, 0);
         } else {
             HandleSettingsCommand(hwnd, id, code);
         }
@@ -1282,8 +1360,13 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ReportLiveSaveFailure(PersistSettingsNow());   // a debounced settings edit
         }
         return 0;
+    case DM_GETDEFID:   // Enter presses Apply (IsDialogMessage asks which button)
+        return MAKELRESULT(ID_SET_SAVE_BTN, DC_HASDEFID);
     case WM_OPEN_FROM_METER:
         ShowMainWindow();
+        return 0;
+    case WM_MENU_FROM_METER:
+        ShowAppMenu(hwnd);
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -1307,37 +1390,13 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         RequestMeterRefresh();   // redraw even if the meter's own state did not change
         return 0;
     }
-    case WM_TRAYICON: {
+    case WM_TRAYICON:
         if (lp == WM_RBUTTONUP) {
-            POINT pt;
-            GetCursorPos(&pt);
-            HMENU hMenu = CreatePopupMenu();
-            InsertMenuW(hMenu, 0, MF_BYPOSITION | MF_STRING, ID_TRAY_SHOW, L"Open WinNetMeter");
-            InsertMenuW(hMenu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
-            InsertMenuW(hMenu, 2, MF_BYPOSITION | MF_STRING | (g_settings.showWidget ? MF_CHECKED : MF_UNCHECKED),
-                        ID_TRAY_TOGGLE_WIDGET, L"Show Taskbar Widget");
-            InsertMenuW(hMenu, 3, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
-            InsertMenuW(hMenu, 4, MF_BYPOSITION | MF_STRING, ID_TRAY_EXIT, L"Exit");
-
-            SetForegroundWindow(hwnd);
-            int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
-            DestroyMenu(hMenu);
-
-            if (cmd == ID_TRAY_SHOW) {
-                ShowMainWindow();
-            } else if (cmd == ID_TRAY_TOGGLE_WIDGET) {
-                g_settings.showWidget = !g_settings.showWidget;
-                PersistSettingsNow();
-                UpdateMeter();
-                if (IsWindowVisible(hwnd)) RefreshSettingsControls();
-            } else if (cmd == ID_TRAY_EXIT) {
-                DestroyWindow(hwnd);
-            }
+            ShowAppMenu(hwnd);
         } else if (lp == WM_LBUTTONDBLCLK) {
             ShowMainWindow();
         }
         return 0;
-    }
     case WM_DPICHANGED: {
         int newDpi = HIWORD(wp);
         RECT* prc = reinterpret_cast<RECT*>(lp);
@@ -1445,8 +1504,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.lpfnWndProc = MainWndProc;
-    wc.hInstance = hInst;
-    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
+    wc.hInstance = hInst;   // hIcon is set when the window first opens (ShowMainWindow)
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
     wc.lpszClassName = g_mainWindowClass;

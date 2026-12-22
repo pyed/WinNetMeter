@@ -25,7 +25,14 @@ struct AdapterInfo {
     wchar_t name[128];          // Alias (display name)
     IF_OPER_STATUS status;      // Operational status (e.g. IfOperStatusUp)
     DWORD type;                 // Interface type
+    bool hidden;                // Not worth listing, see IsHiddenAdapter
 };
+
+// Interfaces Windows keeps out of its own Network Connections folder: internal
+// ones, named with an asterisk ("Local Area Connection* 3": WAN miniports, Wi-Fi
+// Direct), and ones that are not present (Teredo, 6to4). Any that has carried
+// traffic, such as a mobile hotspot's, still counts as visible.
+bool IsHiddenAdapter(const wchar_t* alias, IF_OPER_STATUS status, ULONGLONG octets);
 
 // Speed formatting. Bytes use binary multiples (1 KB/s = 1024 B/s). With bits,
 // rates use decimal multiples (1 Mbps = 1,000,000 bit/s), as ISPs and speed
@@ -87,7 +94,7 @@ struct NetSampler {
                     ULONGLONG* outDownBps, ULONGLONG* outUpBps);
 };
 
-// Enumerates physical and VPN/virtual interfaces
+// Enumerates physical and VPN/virtual interfaces, hidden ones included (marked)
 int GetAdapters(AdapterInfo* out, int maxCount);
 
 // The interface Windows would use to reach the internet (default route), IPv4

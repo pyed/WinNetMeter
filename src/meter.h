@@ -17,6 +17,7 @@ struct MeterState {
     std::wstring fontFamily = L"Segoe UI";
     double fontSize = 8.0;
     int fontStyle = 1;
+    bool bits = false;            // speeds are in bits (Mbps), not bytes; sizes the widest line
     int anchor = 1;               // MeterAnchor (overlay.h)
     int taskbarOffset = 0;        // logical px from the anchor
     bool embedded = false;        // a child of the taskbar instead of a topmost overlay
@@ -29,8 +30,9 @@ struct MeterState {
 // the other. Once a meter window is parented to the taskbar, its thread also
 // shares input processing with Explorer, so that thread must never block.
 //
-// openMessage is posted to notifyWindow when the user double-clicks the meter.
-bool StartMeterHost(HWND notifyWindow, UINT openMessage);
+// openMessage is posted to notifyWindow when the user double-clicks the meter,
+// menuMessage when they right-click it.
+bool StartMeterHost(HWND notifyWindow, UINT openMessage, UINT menuMessage);
 void PushMeterState(const MeterState& state);   // asynchronous; the latest state wins
 void RequestMeterRefresh();                     // taskbar, display or settings changed
 void StopMeterHost();

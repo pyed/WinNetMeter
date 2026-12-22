@@ -16,15 +16,23 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
   deployed on the dev machine (the running copy is still 0.3.0).
 - Previous release: **v0.3.0** (tag `v0.3.0`, 2026-10-09), x64 and ARM64.
   0.2.0 (same day) completed the plan below, driven by the second audit (2026-10-08).
-- Last completed milestone: **M16** (0.3.1: audit fixes). Before it, **M15** (0.3.0: embedded
-  by default, redraw skipping, ARM64).
+- Last completed milestone: **M17** (fourth audit: usability, size and cost), 2026-12-22. **Not
+  released**, not run on CI; `version.h` still says 0.3.1. Before it, **M16** (0.3.1: audit
+  fixes) and **M15** (0.3.0: embedded by default, redraw skipping, ARM64).
   See "Open items" for what next.
 - Third audit, 2026-11-14: see "Audit findings (2026-11-14)". All of it was addressed in
   **M16** (0.3.1), see the milestone log; what was left out, and why, is listed there.
 
 ## Open items
 
-
+- **M17 has not run on CI**: push it to a branch and look at both architectures before a release.
+- **The app icon is NetworkMonitorLite's logo**, its name readable in the images from 64 px up,
+  and it is pure white: invisible on a light title bar or in a light Explorer window. The owner
+  has to decide whether to replace it; nothing in the code depends on the picture.
+- Ideas from the fourth audit, not decided: usage today and this month next to the running
+  total; a tooltip on the meter with the adapter and totals; check boxes that apply at once like
+  every other setting (closing the window now drops a ticked box silently); a dark settings
+  window; code signing or a winget package.
 - Vertical taskbars (M14) are verified against a stand-in only; check on a real taskbar moved
   to the left or right (a user setting, not changed from tests).
 - Real multi-monitor hardware: meters on secondary taskbars are only tested against a
@@ -791,3 +799,84 @@ the first build and test run (results at the end of this entry).
   the dev machine on 2026-11-17, see Status.
   `release.yml` now runs the full CI before building and publishing.
 
+### M17: fourth audit, usability and size (2026-12-22, not released)
+Audit of `beaad4b` on the dev machine: all source read, `cl /analyze` and an AddressSanitizer
+build of the unit tests (both clean), every check run, and cost, size and behaviour measured.
+Each defect below was reproduced on the old exe before it was fixed.
+
+**Fixed**
+- **Text cut off in the meter.** Long prefixes lost their end ("Download:" at 10 pt lost the
+  "/s") and fonts from about 14 pt lost the bottom of "/", "p" and the arrows; 30 pt was
+  unreadable. Now the box widens for the widest line these settings can give
+  (`CalculateMeterBox(..., textWidth)`), growing away from what it is anchored to, and
+  `CreateFittingFont` also fits the *height of the letters* (measured per glyph,
+  `GetGlyphOutlineW`) into half the box. `PlaceLineInRow` keeps a line where it was unless
+  that would cut it, then moves it as little as possible. The box stays 40 logical px high.
+  One font cache serves both layouts (`GetMeterFont`); the stacked layout is unchanged.
+  Tried first and rejected: limiting the font's em height and letting lines overhang only at
+  the top. A probe showed that it still cut 1-5 px at the top in 79 of 972 setups and moved
+  text that had never been cut.
+- **Right-clicking the meter did nothing**, and with the tray icon off (the owner's setup) the
+  only way to Exit was through the window. It now opens the menu the tray icon has
+  (`ShowAppMenu`, on the UI thread: the meter thread only posts `WM_MENU_FROM_METER`). "Show
+  taskbar meter" is greyed out while there is no tray icon. The entry was called "Show
+  Taskbar Widget".
+- **Enter and Esc did nothing in the window**, although Apply is drawn as the default button.
+  Enter applies, Esc closes (`DM_GETDEFID`, `IDCANCEL`).
+- **The window could open out of sight**: where it had been left on a monitor that is gone, or
+  with its buttons under the taskbar. `MoveIntoWorkArea` when it opens.
+- **Adapter list**: 17 entries on this machine, 14 of them internal ("Local Area Connection*
+  3", Teredo, 6to4). `IsHiddenAdapter` leaves out those named with an asterisk or not present,
+  unless they have carried traffic; here that is exactly the set `Get-NetAdapter` hides. A
+  chosen adapter that is away was shown as an empty box, now as "Not connected: <name>"; it
+  stays chosen. An adapter choice that cannot be saved is reported like any live change.
+- **`ResourceLeak` failed 2 of 9 runs** ("User objects changed (overlay): 70 -> 69"). Not
+  a leak: any foreground change starts the overlay's 0.8 s re-raise timer, and a timer is a
+  USER object (reproduced 3 of 3 with `NotifyWinEvent`). The check now takes its USER counts
+  when two readings 0.9 s apart agree; the exact-equality assertion is unchanged.
+
+**Smaller and cheaper**
+- **Exe 496 KB -> 372 KB** (496,128 -> 371,712 bytes). `icon.ico` 208,778 -> 99,042 bytes: the
+  64-128 px images are stored as PNG and the 256 px one was re-encoded; 16-48 px keep their
+  original bytes. Compared through `LoadImage` at 11 sizes, 16 to 256: 0 pixels differ. (The
+  file is therefore no longer byte-identical to upstream's; the README credit says so.)
+  `build.bat` compiles with `/O1` instead of `/O2` (16 KB).
+- `/O1` alone made `ApplyOverlayAlpha`, the only hot loop, twice as slow (233 -> 477 kcycles
+  for a 396x120 meter). It now skips background pixels, most of the meter: 143.
+- Decoding a PNG icon keeps `windowscodecs.dll` loaded (+2 modules, about +0.9 MB working set,
+  only above 150% scaling), so the window class gets its icon when the window first opens, not
+  at start. `WindowStyles` asserts both halves.
+- **CPU per one-second tick about 25% lower** (embedded, owner's settings, `QueryProcessCycleTime`
+  over 10 s, two rounds each): text changing every second 3.7-4.0 -> 2.8-3.0 Mcycles, constant
+  2.4-2.6 -> 1.8-1.9. An embedded meter no longer asks Explorer where the taskbar is
+  (`SHAppBarMessage(ABM_GETTASKBARPOS)`, 130 us, the costliest call of a refresh); it reads the
+  taskbar window, as secondary taskbars always did (`ReadTaskbarWindow`). The primary *overlay*
+  still asks: "is it shown" from the monitor's edges is wrong for an auto-hidden primary with
+  another monitor below it. Private memory (2.2-2.3 MB) and modules (29) are unchanged.
+
+**Tests**
+- Unit: `TestHiddenAdapters`, `TestMeterTextWidth`, `TestMoveRectInside`, `TestTextInk` (measured
+  ink against what GDI draws, 300 font, size and row combinations). `CreateFittingFont` returns
+  a `FittedFont` now; the assertions in `TestFittingFont` are the same.
+- New checks: `MeterMenu` (real right-click, overlay and embedded, then the tray's menu),
+  `Keyboard`, `WindowPlacement`, `MeterText`. Extended: `AdapterSelection`, `SaveFailureDialog`,
+  `WindowStyles`.
+- **Negative controls were run**, against a build of `beaad4b`: all of these fail there, each
+  with the message meant for its defect, except `WindowStyles`, whose new assertion only matters
+  with a PNG icon: it fails on such a build that loads the icon at start. A check stops at its
+  first failure, so for `AdapterSelection` that is the hidden adapters; its "Not connected" part
+  was compared with a screenshot of the old window instead (an empty box).
+  `ResourceLeak` with a faked foreground change every 2.5 s: old check 3 of 4 failed, new 4 of 4
+  passed, same exe.
+- Verified on the dev machine (x64, 300% scaling): `.\build.bat` exit 0, no warnings;
+  `.\run_tests.bat` ALL TESTS PASSED (73); all 33 integration checks pass (30 behavioral in 46 s,
+  3 PE), twice; `ResourceLeak` 8 more times, all passed.
+  The meter was captured with a constant text before and after: with the owner's font settings,
+  the defaults, 8 pt and 12 pt italic, 0 of 47,520 pixels differ. In 4,320 combinations of font,
+  style, size, DPI and taskbar height, a probe found letters cut off in 2,214 before, 0 now.
+- **Not run on CI yet** (nothing was pushed), so not on ARM64 and not at 100% scaling. The pixel
+  thresholds of `MeterText` were checked at 100-300% with a probe that uses the same code.
+- Not tested for want of a second monitor: a monitor that really goes away (the check moves the
+  hidden window instead), and whether the hidden window rescales when its monitor's DPI changes.
+- No new settings key; `SETTINGS_VERSION` stays 3 and `version.h` stays 0.3.1. The next release
+  should be 0.4.0: the menu, the keys and the adapter list change what users see.

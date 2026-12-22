@@ -151,6 +151,10 @@ static bool FetchRowByLuid(NET_LUID luid, MIB_IF_ROW2* row) {
     return false;
 }
 
+bool IsHiddenAdapter(const wchar_t* alias, IF_OPER_STATUS status, ULONGLONG octets) {
+    return octets == 0 && (status == IfOperStatusNotPresent || (alias && wcschr(alias, L'*')));
+}
+
 int GetAdapters(AdapterInfo* out, int maxCount) {
     MIB_IF_TABLE2* table = nullptr;
     int count = 0;
@@ -173,6 +177,7 @@ int GetAdapters(AdapterInfo* out, int maxCount) {
                 out[count].ifIndex = r.InterfaceIndex;
                 out[count].status = r.OperStatus;
                 out[count].type = r.Type;
+                out[count].hidden = IsHiddenAdapter(r.Alias, r.OperStatus, r.InOctets + r.OutOctets);
                 wcsncpy_s(out[count].name, _countof(out[count].name), r.Alias, _TRUNCATE);
                 ++count;
             }

@@ -13,8 +13,18 @@ int GetTrayIconSizeForDpi(UINT dpi);
 HICON CreateMeterIcon(int size, const wchar_t* topText, const wchar_t* bottomText,
                       COLORREF topColor, COLORREF bottomColor);
 
+// A font, and what the lines it was fitted to measure in it.
+struct FittedFont {
+    HFONT font = nullptr;
+    int lineHeight = 0;
+    int textWidth = 0;   // of the widest line
+    int inkTop = 0;      // the letters only reach these rows of a line: from inkTop
+    int inkBottom = 0;   // to just above inkBottom
+};
+
 // The largest version of base (its lfHeight is the upper limit), down to
-// minHeight px, at which every line fits in width; the minHeight one if none
-// does. rowHeight receives its line height. Caller owns the font.
-HFONT CreateFittingFont(const LOGFONTW& base, int minHeight, const std::wstring* lines, std::size_t count,
-                        int width, int* rowHeight);
+// minHeight px, at which every line fits in width and its letters in inkHeight
+// (0: any height); the minHeight one if none does. Caller owns the font, which
+// is nullptr on failure.
+FittedFont CreateFittingFont(const LOGFONTW& base, int minHeight, const std::wstring* lines, std::size_t count,
+                             int width, int inkHeight = 0);

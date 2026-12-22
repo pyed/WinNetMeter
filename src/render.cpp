@@ -95,38 +95,62 @@ HICON CreateMeterIcon(int size, const wchar_t* topText, const wchar_t* bottomTex
     return icon;
 }
 
-HFONT CreateFittingFont(const LOGFONTW& base, int minHeight, const std::wstring* lines, std::size_t count,
-                        int width, int* rowHeight) {
+// Measures lines in the font selected into dc (all of FittedFont but the font).
+static FittedFont MeasureLines(HDC dc, const std::wstring* lines, std::size_t count) {
+    TEXTMETRICW metrics = {};
+    GetTextMetricsW(dc, &metrics);
+    FittedFont measured;
+    measured.lineHeight = metrics.tmHeight;
+    measured.inkTop = metrics.tmAscent;
+    measured.inkBottom = metrics.tmAscent;
+    const MAT2 identity = { { 0, 1 }, { 0, 0 }, { 0, 0 }, { 0, 1 } };
+    for (std::size_t i = 0; i < count; ++i) {
+        measured.textWidth = max(measured.textWidth, TextWidth(dc, lines[i].c_str()));
+        for (const wchar_t letter : lines[i]) {
+            GLYPHMETRICS glyph = {};
+            int top = metrics.tmInternalLeading;   // a bitmap font has no outlines: assume the
+            int bottom = metrics.tmHeight;         // whole line but its leading (accents only)
+            if (GetGlyphOutlineW(dc, letter, GGO_METRICS, &glyph, 0, nullptr, &identity) != GDI_ERROR) {
+                top = metrics.tmAscent - glyph.gmptGlyphOrigin.y;
+                bottom = top + static_cast<int>(glyph.gmBlackBoxY);
+            }
+            measured.inkTop = min(measured.inkTop, top);
+            measured.inkBottom = max(measured.inkBottom, bottom);
+        }
+    }
+    return measured;
+}
+
+FittedFont CreateFittingFont(const LOGFONTW& base, int minHeight, const std::wstring* lines, std::size_t count,
+                             int width, int inkHeight) {
     HDC dc = CreateCompatibleDC(nullptr);
-    if (!dc) return nullptr;
+    if (!dc) return {};
     LOGFONTW font = base;
     int height = base.lfHeight < 0 ? -base.lfHeight : base.lfHeight;
     if (minHeight > height) minHeight = height;
-    HFONT fitted = nullptr;
+    FittedFont fitted;
     while (height > 0) {
         font.lfHeight = -height;
         HFONT candidate = CreateFontIndirectW(&font);
         if (!candidate) break;
         HGDIOBJ previous = SelectObject(dc, candidate);
-        int widest = 0;
-        for (std::size_t i = 0; i < count; ++i) {
-            const int lineWidth = TextWidth(dc, lines[i].c_str());
-            if (lineWidth > widest) widest = lineWidth;
-        }
-        TEXTMETRICW metrics = {};
-        GetTextMetricsW(dc, &metrics);
+        const FittedFont measured = MeasureLines(dc, lines, count);
         SelectObject(dc, previous);
-        if (widest <= width || height <= minHeight) {
-            fitted = candidate;
-            *rowHeight = metrics.tmHeight;
+        const int ink = measured.inkBottom - measured.inkTop;
+        const bool tooWide = measured.textWidth > width;
+        const bool tooTall = inkHeight > 0 && ink > inkHeight;
+        if ((!tooWide && !tooTall) || height <= minHeight) {
+            fitted = measured;
+            fitted.font = candidate;
             break;
         }
         DeleteObject(candidate);
-        // Text width is close to proportional to height: jump near the answer,
+        // Text is close to proportional to the font's height: jump near the answer,
         // then step down a pixel at a time (hinting makes it not quite linear).
-        const int estimate = MulDiv(height, width, widest);
-        height = estimate < height ? estimate : height - 1;
-        if (height < minHeight) height = minHeight;
+        int estimate = height - 1;
+        if (tooWide) estimate = min(estimate, MulDiv(height, width, measured.textWidth));
+        if (tooTall) estimate = min(estimate, MulDiv(height, inkHeight, ink));
+        height = max(estimate, minHeight);
     }
     DeleteDC(dc);
     return fitted;

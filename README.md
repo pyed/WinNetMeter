@@ -14,7 +14,7 @@ WinNetMeter is a lightweight Windows 10 and 11 utility for x64 and ARM64 PCs tha
 - A transparent, non-activating taskbar meter placed **next to the tray**, **after the app buttons** or at the **left edge**, plus an offset from there. On a taskbar at the left or right of the screen it stacks each speed's value over its unit to fit.
 - The meter is **embedded** in the taskbar, so it stays visible while Start or Search is open; a separate always-on-top overlay is still available (see [Known limitations](#known-limitations)).
 - Optional meters on **every taskbar** when the taskbar is shown on several monitors.
-- Colors that follow the light or dark taskbar automatically, or fixed colors of your choice; configurable prefixes and font, all updated live.
+- Colors that follow the light or dark taskbar automatically, or fixed colors of your choice; configurable prefixes and font, all updated live. The meter widens for long prefixes, and a font too large for two lines is shrunk to fit, so nothing is cut off.
 - A tray icon drawn at the size Windows uses for the taskbar's DPI.
 - Hides for genuine fullscreen applications, following the shell's own fullscreen state, and follows an auto-hiding taskbar.
 - Per-monitor DPI awareness, single-instance operation, recovery after Explorer restarts, optional start with Windows for the current user.
@@ -30,9 +30,9 @@ Requires Windows 10 version 1607 or later, on x64 or ARM64; it is developed and 
 
 ## Usage and settings
 
-WinNetMeter starts in the notification area. Double-click the tray icon or the taskbar meter to open its status and settings window; the meter's whole box takes the click, so keep it over an empty part of the taskbar. Starting WinNetMeter again while it runs opens the same window. Right-click the tray icon for the window, taskbar-meter visibility, and Exit.
+WinNetMeter starts in the notification area. Double-click the tray icon or the taskbar meter to open its status and settings window; the meter's whole box takes the click, so keep it over an empty part of the taskbar. Starting WinNetMeter again while it runs opens the same window. Right-click either one for a menu with the window, taskbar-meter visibility (available while there is a tray icon to bring the meter back with), and Exit.
 
-The status panel shows the speeds, totals for the current session, and saved totals accumulated since the displayed date (up to terabytes). Totals are saved every minute while traffic flows, and when Windows shuts down or you sign out. **Reset total** clears the saved counters and stamps them with today's date. The adapter list starts with **Automatic (adapter in use)**; choosing a specific adapter keeps WinNetMeter on it, and it is found again after the adapter is reconnected or renamed.
+The status panel shows the speeds, totals for the current session, and saved totals accumulated since the displayed date (up to terabytes). Totals are saved every minute while traffic flows, and when Windows shuts down or you sign out. **Reset total** clears the saved counters and stamps them with today's date. The adapter list starts with **Automatic (adapter in use)**, followed by the adapters Windows itself shows, plus any hidden one that has carried traffic (a mobile hotspot, for example). Choosing a specific adapter keeps WinNetMeter on it, and it is found again after the adapter is reconnected or renamed; while it is away, the list says **Not connected** with its name.
 
 Settings provide:
 
@@ -45,7 +45,7 @@ Settings provide:
 - **Show on all taskbars**: a meter on each monitor's taskbar.
 - **Embed in taskbar (stays visible over Start)**: on by default; see below.
 
-**Show taskbar meter**, **Show tray icon**, **Start with Windows**, **Show on all taskbars** and **Embed in taskbar** take effect with **Apply**; the other settings apply as you change them. Settings are stored in:
+**Show taskbar meter**, **Show tray icon**, **Start with Windows**, **Show on all taskbars** and **Embed in taskbar** take effect with **Apply** (or Enter); the other settings apply as you change them. Esc closes the window without applying the check boxes, like its close button. Settings are stored in:
 
 ```text
 %APPDATA%\WinNetMeter\settings.ini
@@ -78,7 +78,7 @@ cd src
 .\build.bat
 ```
 
-This builds for the machine you are on; `.\build.bat arm64` cross-compiles for Windows on Arm from an x64 machine that has the MSVC ARM64 build tools. The build script locates an installed MSVC toolchain and compiles with C++20, `/W4`, `/WX`, `/permissive-`, `/MT`, and `/O2`, with Control Flow Guard, CET shadow-stack compatibility (x64) and system DLLs loaded from System32 only (`/DEPENDENTLOADFLAG:0x800`). The output is:
+This builds for the machine you are on; `.\build.bat arm64` cross-compiles for Windows on Arm from an x64 machine that has the MSVC ARM64 build tools. The build script locates an installed MSVC toolchain and compiles with C++20, `/W4`, `/WX`, `/permissive-`, `/MT`, and `/O1` (smallest code), with Control Flow Guard, CET shadow-stack compatibility (x64) and system DLLs loaded from System32 only (`/DEPENDENTLOADFLAG:0x800`). The output is:
 
 ```text
 src\out\WinNetMeter.exe
@@ -103,7 +103,7 @@ The executable links the C/C++ runtime statically with `/MT`; only standard Wind
 
 ## Credits
 
-WinNetMeter is an independent native C++20 rewrite inspired by [NetworkMonitorLite](https://github.com/mcagriaksoy/NetworkMonitorLite) by mcagriaksoy. It is not affiliated with or endorsed by the original project or author.
+WinNetMeter is an independent native C++20 rewrite inspired by [NetworkMonitorLite](https://github.com/mcagriaksoy/NetworkMonitorLite) by mcagriaksoy. It is not affiliated with or endorsed by the original project or author. The application icon comes from that project (Apache License 2.0); it was re-encoded here to take less space, with no change to the picture.
 
 ## License
 

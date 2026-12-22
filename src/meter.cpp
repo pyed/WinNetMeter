@@ -48,16 +48,16 @@ struct PaintedMeter {
     int width = 0;
     int height = 0;
     UINT dpi = 0;
-    int rowHeight = 0;        // 0: two-line layout
+    int lineHeight = 0;
     COLORREF upColor = 0;
     COLORREF downColor = 0;
-    std::wstring font;        // family, size and style
-    std::wstring text;        // every line drawn, plus what sized a stacked font
+    std::wstring font;        // g_fontKey
+    std::wstring text;        // every line drawn
 
     bool operator==(const PaintedMeter& other) const {
         return destination.x == other.destination.x && destination.y == other.destination.y &&
                width == other.width && height == other.height && dpi == other.dpi &&
-               rowHeight == other.rowHeight && upColor == other.upColor && downColor == other.downColor &&
+               lineHeight == other.lineHeight && upColor == other.upColor && downColor == other.downColor &&
                font == other.font && text == other.text;
     }
 };
@@ -81,19 +81,12 @@ struct MeterSlot {
     ULONGLONG paintedAt = 0;
 };
 
-struct CachedFont {
-    UINT dpi;
-    HFONT font;
-};
-
-// The stacked meter's font, fitted to a box width. One entry: it is rebuilt
-// when the width, DPI, font or widest lines change, which settings changes do.
-struct StackedFont {
+// The user's font, fitted to the room one taskbar's meter has for its text.
+struct MeterFont : FittedFont {
     UINT dpi = 0;
-    int width = 0;
-    std::wstring key;
-    HFONT font = nullptr;
-    int rowHeight = 0;
+    int room = 0;           // width the text may take
+    int inkRoom = 0;        // height a line's letters may take
+    bool stacked = false;   // value over unit for each speed: four lines, not two
 };
 
 // Set during start-up and shutdown by the UI thread; everything else here is
@@ -103,6 +96,7 @@ HANDLE g_ready = nullptr;
 HWND g_host = nullptr;
 HWND g_notify = nullptr;
 UINT g_openMessage = 0;
+UINT g_menuMessage = 0;
 
 std::vector<MeterSlot> g_slots;
 int g_raisesLeft = 0;
@@ -114,11 +108,8 @@ HWINEVENTHOOK g_locationHook = nullptr;
 MeterState g_state;
 ULONGLONG g_lastRender = 0;
 bool g_renderPending = false;
-std::vector<CachedFont> g_fonts;   // one per DPI in use, for the font below
-std::wstring g_fontFamily;
-double g_fontSize = 0.0;
-int g_fontStyle = -1;
-StackedFont g_stackedFont;
+std::vector<MeterFont> g_fonts;    // one per DPI and taskbar shape in use, for the key below
+std::wstring g_fontKey;            // every setting a meter font depends on
 
 bool IsMeterWindow(HWND hwnd) {
     if (!hwnd) return false;
@@ -189,6 +180,26 @@ TaskbarLayout GetTaskbarLayout(const RECT& taskbar, UINT edge) {
     return layout;
 }
 
+struct TaskbarWindow {
+    RECT rect;
+    UINT edge;
+    HMONITOR monitor;
+    bool shown;   // false while an auto-hidden one has slid away
+};
+
+// A taskbar as its own window describes it. Secondary taskbars have no appbar
+// messages to ask, and asking about the primary (ABM_GETTASKBARPOS) waits for
+// Explorer to answer: the costliest call of an embedded meter's refresh.
+bool ReadTaskbarWindow(HWND window, TaskbarWindow* taskbar) {
+    if (!window || !IsWindowVisible(window) || !GetWindowRect(window, &taskbar->rect)) return false;
+    taskbar->monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info = { sizeof(info) };
+    if (!GetMonitorInfoW(taskbar->monitor, &info)) return false;
+    taskbar->edge = TaskbarEdgeOnMonitor(taskbar->rect, info.rcMonitor);
+    taskbar->shown = IsTaskbarMostlyOnMonitor(taskbar->rect, taskbar->edge, info.rcMonitor);
+    return true;
+}
+
 // A secondary taskbar's parts. Windows 10 gives them a clock window and a task
 // list (class names as used by common taskbar tools; not verified here, a
 // single-monitor machine); Windows 11 gives them neither. Without a clock
@@ -200,14 +211,12 @@ TaskbarLayout GetSecondaryLayout(HWND taskbarWindow, const RECT& taskbar, UINT e
     if (!GetVisibleChildRect(taskbarWindow, L"ClockButton", &layout.tray) ||
         !IsUsableTaskbarPart(layout.tray, taskbar)) {
         layout.tray = {};
-        HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
-        RECT primaryWindow = {};
-        RECT docked = {};
-        UINT primaryEdge = ABE_BOTTOM;
+        HWND window = FindWindowW(L"Shell_TrayWnd", nullptr);
+        TaskbarWindow primary = {};
         // The primary's window rect, not its docked one: the notification area
         // moves with the window when an auto-hidden taskbar slides away.
-        if (primary && GetWindowRect(primary, &primaryWindow) && GetTaskbarPosition(&docked, &primaryEdge)) {
-            layout.tray = MirrorTrayArea(GetTaskbarLayout(primaryWindow, primaryEdge), GetDpiForWindow(primary),
+        if (ReadTaskbarWindow(window, &primary)) {
+            layout.tray = MirrorTrayArea(GetTaskbarLayout(primary.rect, primary.edge), GetDpiForWindow(window),
                                          taskbar, edge, GetDpiForWindow(taskbarWindow));
         }
     }
@@ -218,20 +227,6 @@ TaskbarLayout GetSecondaryLayout(HWND taskbarWindow, const RECT& taskbar, UINT e
 
 TaskbarLayout GetSlotLayout(const MeterSlot& slot, const RECT& taskbar, UINT edge) {
     return slot.primary ? GetTaskbarLayout(taskbar, edge) : GetSecondaryLayout(slot.taskbar, taskbar, edge);
-}
-
-// Secondary taskbars have no appbar messages: read the window and its monitor.
-// shown is false while an auto-hidden one has slid away.
-bool GetSecondaryTaskbar(HWND taskbarWindow, RECT* taskbar, UINT* edge, HMONITOR* monitor, bool* shown) {
-    if (!taskbarWindow || !IsWindowVisible(taskbarWindow) || !GetWindowRect(taskbarWindow, taskbar)) {
-        return false;
-    }
-    *monitor = MonitorFromWindow(taskbarWindow, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO info = { sizeof(info) };
-    if (!GetMonitorInfoW(*monitor, &info)) return false;
-    *edge = TaskbarEdgeOnMonitor(*taskbar, info.rcMonitor);
-    *shown = IsTaskbarMostlyOnMonitor(*taskbar, *edge, info.rcMonitor);
-    return true;
 }
 
 // ---- Fullscreen detection -----------------------------------------------------
@@ -383,108 +378,99 @@ bool ShouldShowMeter(RECT* outTaskbar, UINT* outEdge) {
 // content, and where it is.
 bool ShouldShowOverlay(const MeterSlot& slot, RECT* taskbar, UINT* edge) {
     if (slot.primary) return ShouldShowMeter(taskbar, edge);
-    HMONITOR monitor = nullptr;
-    bool shown = false;
-    return g_state.show && GetSecondaryTaskbar(slot.taskbar, taskbar, edge, &monitor, &shown) && shown &&
-           !IsForegroundFullscreenOnMonitor(monitor);
+    TaskbarWindow secondary = {};
+    if (!g_state.show || !ReadTaskbarWindow(slot.taskbar, &secondary) || !secondary.shown ||
+        IsForegroundFullscreenOnMonitor(secondary.monitor)) {
+        return false;
+    }
+    *taskbar = secondary.rect;
+    *edge = secondary.edge;
+    return true;
 }
 
 // ---- Rendering ----------------------------------------------------------------
 void ClearFonts() {
-    for (const CachedFont& cached : g_fonts) DeleteObject(cached.font);
+    for (const MeterFont& cached : g_fonts) DeleteObject(cached.font);
     g_fonts.clear();
 }
 
-HFONT GetMeterFont(UINT dpi) {
-    if (g_fontFamily != g_state.fontFamily || g_fontSize != g_state.fontSize ||
-        g_fontStyle != g_state.fontStyle || g_fonts.size() >= 8) {
-        ClearFonts();
-        g_fontFamily = g_state.fontFamily;
-        g_fontSize = g_state.fontSize;
-        g_fontStyle = g_state.fontStyle;
-    }
-    for (const CachedFont& cached : g_fonts) {
-        if (cached.dpi == dpi) return cached.font;
-    }
-    const int style = g_state.fontStyle;
-    const int height = -MulDiv(static_cast<int>(g_state.fontSize * 96.0 / 72.0 + 0.5), static_cast<int>(dpi), 96);
-    HFONT font = CreateFontW(height, 0, 0, 0, (style & 1) ? FW_BOLD : FW_REGULAR,
-                             (style & 2) ? TRUE : FALSE, (style & 4) ? TRUE : FALSE, (style & 8) ? TRUE : FALSE,
-                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                             DEFAULT_PITCH | FF_DONTCARE, g_state.fontFamily.c_str());
-    if (font) g_fonts.push_back({ dpi, font });
-    return font;
-}
-
-void ClearStackedFont() {
-    if (g_stackedFont.font) DeleteObject(g_stackedFont.font);
-    g_stackedFont = StackedFont();
-}
-
-// The user's font, shrunk if needed so that the widest value line and every
-// unit fit across the box. Sized for the widest possible lines rather than the
-// current ones, so it does not change size as the speed changes.
-bool GetStackedFont(UINT dpi, int boxWidth, HFONT* font, int* rowHeight) {
+// The user's font, shrunk if needed so that nothing is cut off: two lines in the
+// height of the box, or each stacked line across a narrow vertical taskbar. It
+// is fitted to the widest lines these settings can give, not the current ones,
+// so neither the font nor the box changes size as the speed does.
+MeterFont GetMeterFont(UINT dpi, int room, int inkRoom, bool stacked) {
     const std::wstring key = g_state.fontFamily + L'|' + std::to_wstring(g_state.fontSize) + L'|' +
-                             std::to_wstring(g_state.fontStyle) + L'|' + g_state.upHeadWidest + L'|' +
-                             g_state.downHeadWidest;
-    if (!g_stackedFont.font || g_stackedFont.dpi != dpi || g_stackedFont.width != boxWidth ||
-        g_stackedFont.key != key) {
-        ClearStackedFont();
-        const int style = g_state.fontStyle;
-        LOGFONTW base = {};
-        base.lfHeight = -MulDiv(static_cast<int>(g_state.fontSize * 96.0 / 72.0 + 0.5), static_cast<int>(dpi), 96);
-        base.lfWeight = (style & 1) ? FW_BOLD : FW_REGULAR;
-        base.lfItalic = (style & 2) ? TRUE : FALSE;
-        base.lfUnderline = (style & 4) ? TRUE : FALSE;
-        base.lfStrikeOut = (style & 8) ? TRUE : FALSE;
-        base.lfCharSet = DEFAULT_CHARSET;
-        base.lfQuality = ANTIALIASED_QUALITY;
-        wcsncpy_s(base.lfFaceName, g_state.fontFamily.c_str(), _TRUNCATE);
-        const std::wstring lines[] = { g_state.upHeadWidest, g_state.downHeadWidest,
-                                       L"B/s", L"KB/s", L"MB/s", L"GB/s", L"bps", L"Kbps", L"Mbps", L"Gbps" };
-        // Not below about 6 pt: smaller is unreadable, so clip instead.
-        g_stackedFont.font = CreateFittingFont(base, MulDiv(8, static_cast<int>(dpi), 96), lines, _countof(lines),
-                                               boxWidth - 2 * ScaleOverlay(2, dpi), &g_stackedFont.rowHeight);
-        g_stackedFont.dpi = dpi;
-        g_stackedFont.width = boxWidth;
-        g_stackedFont.key = key;
+                             std::to_wstring(g_state.fontStyle) + (g_state.bits ? L"|bits|" : L"|bytes|") +
+                             g_state.upHeadWidest + L'|' + g_state.downHeadWidest;
+    if (key != g_fontKey || g_fonts.size() >= 8) {
+        ClearFonts();
+        g_fontKey = key;
     }
-    *font = g_stackedFont.font;
-    *rowHeight = g_stackedFont.rowHeight;
-    return g_stackedFont.font != nullptr;
+    for (const MeterFont& cached : g_fonts) {
+        if (cached.dpi == dpi && cached.room == room && cached.inkRoom == inkRoom && cached.stacked == stacked) {
+            return cached;
+        }
+    }
+
+    const int style = g_state.fontStyle;
+    LOGFONTW base = {};
+    base.lfHeight = -MulDiv(static_cast<int>(g_state.fontSize * 96.0 / 72.0 + 0.5), static_cast<int>(dpi), 96);
+    base.lfWeight = (style & 1) ? FW_BOLD : FW_REGULAR;
+    base.lfItalic = (style & 2) ? TRUE : FALSE;
+    base.lfUnderline = (style & 4) ? TRUE : FALSE;
+    base.lfStrikeOut = (style & 8) ? TRUE : FALSE;
+    base.lfCharSet = DEFAULT_CHARSET;
+    base.lfQuality = ANTIALIASED_QUALITY;
+    wcsncpy_s(base.lfFaceName, g_state.fontFamily.c_str(), _TRUNCATE);
+
+    // B/s and bps are the ends of longer units, so never the widest.
+    static constexpr const wchar_t* byteUnits[] = { L"KB/s", L"MB/s", L"GB/s" };
+    static constexpr const wchar_t* bitUnits[] = { L"Kbps", L"Mbps", L"Gbps" };
+    std::vector<std::wstring> lines;
+    if (stacked) lines = { g_state.upHeadWidest, g_state.downHeadWidest };
+    for (const wchar_t* unit : g_state.bits ? bitUnits : byteUnits) {
+        if (stacked) {
+            lines.push_back(unit);
+        } else {
+            // As wide as "prefix  value unit": the same characters, one space moved.
+            lines.push_back(g_state.upHeadWidest + L"  " + unit);
+            lines.push_back(g_state.downHeadWidest + L"  " + unit);
+        }
+    }
+    // Not below about 6 pt: smaller is unreadable, so clip instead.
+    const MeterFont fitted = { CreateFittingFont(base, MulDiv(8, static_cast<int>(dpi), 96), lines.data(),
+                                                 lines.size(), room, inkRoom), dpi, room, inkRoom, stacked };
+    if (fitted.font) g_fonts.push_back(fitted);
+    return fitted;
 }
 
-// Where a slot's meter goes on its taskbar, and how its text is laid out:
-// two lines, or (stackedFont set) four stacked lines on a narrow vertical taskbar.
+// Where a slot's meter goes on its taskbar, and the font its text is drawn in.
 struct MeterPlacement {
-    RECT target;
-    HFONT stackedFont;
-    int rowHeight;
+    RECT target = {};
+    MeterFont font;
 };
 
 MeterPlacement PlaceMeter(const MeterSlot& slot, const RECT& taskbar, UINT edge, UINT dpi) {
-    MeterPlacement placement = {};
-    int stackedHeight = 0;
-    if (IsStackedMeterTaskbar(taskbar, edge, dpi)) {
-        int width = 0, height = 0, padding = 0;
-        CalculateMeterBox(taskbar, dpi, &width, &height, &padding, 1);   // the stacked box's width
-        if (GetStackedFont(dpi, width, &placement.stackedFont, &placement.rowHeight)) {
-            stackedHeight = 4 * placement.rowHeight + 2 * ScaleOverlay(2, dpi);
-        }
-    }
+    const bool stacked = IsStackedMeterTaskbar(taskbar, edge, dpi);
+    const int margin = ScaleOverlay(stacked ? 2 : 4, dpi);   // on each side of the text
+    int width = 0, height = 0, padding = 0;   // of the widest box this taskbar can hold
+    CalculateMeterBox(taskbar, dpi, &width, &height, &padding, stacked ? 1 : 0, taskbar.right - taskbar.left);
+
+    MeterPlacement placement;
+    // Two lines share the box's height, each with a blank pixel above and below.
+    placement.font = GetMeterFont(dpi, width - 2 * margin, stacked ? 0 : height / 2 - 2, stacked);
+    const int stackedHeight = stacked ? 4 * placement.font.lineHeight + 2 * margin : 0;
     placement.target = CalculateAnchoredMeterRect(GetSlotLayout(slot, taskbar, edge), dpi,
                                                   static_cast<MeterAnchor>(g_state.anchor), g_state.taskbarOffset,
-                                                  stackedHeight);
+                                                  stackedHeight, placement.font.textWidth + 2 * margin);
     return placement;
 }
 
 // Draws the meter into a layered window of width x height at destination
 // (screen coordinates for a top-level window, parent client coordinates for a
-// child): upload over download, as two lines or, with stackedFont, four.
+// child): upload over download, as two lines or, with a stacked font, four.
 // Returns whether the window was updated.
-bool PaintMeter(HWND window, POINT destination, int width, int height, UINT dpi,
-                HFONT stackedFont = nullptr, int rowHeight = 0) {
+bool PaintMeter(HWND window, POINT destination, int width, int height, UINT dpi, const MeterFont& font) {
     const int stride = width * 4;
     // No GetDC(NULL): a screen-compatible memory DC and a null destination DC
     // are equivalent for UpdateLayeredWindow and avoid the shared DC cache.
@@ -509,14 +495,14 @@ bool PaintMeter(HWND window, POINT destination, int width, int height, UINT dpi,
 
     HGDIOBJ oldBitmap = SelectObject(memory, bitmap);
     memset(bits, 0, static_cast<size_t>(stride) * static_cast<size_t>(height));
-    HFONT font = stackedFont ? stackedFont : GetMeterFont(dpi);
-    HGDIOBJ oldFont = font ? SelectObject(memory, font) : nullptr;
+    HGDIOBJ oldFont = font.font ? SelectObject(memory, font.font) : nullptr;
     SetBkMode(memory, TRANSPARENT);
     SetTextColor(memory, RGB(255, 255, 255));
 
     int split = height / 2;   // upload colour above, download colour below
-    if (stackedFont) {
+    if (font.stacked) {
         // Value over unit for each speed, centred; the font was fitted to the width.
+        const int rowHeight = font.lineHeight;
         const int top = (height - 4 * rowHeight) / 2;
         const std::wstring* lines[] = { &g_state.upHead, &g_state.upUnit, &g_state.downHead, &g_state.downUnit };
         for (int i = 0; i < 4; ++i) {
@@ -527,9 +513,12 @@ bool PaintMeter(HWND window, POINT destination, int width, int height, UINT dpi,
     } else {
         int padding = ScaleOverlay(4, dpi);
         if (padding * 2 >= width) padding = 0;
-        RECT upRect = { padding, 0, width - padding, split };
-        RECT downRect = { padding, split, width - padding, height };
-        const UINT textFlags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+        // A large font's lines are taller than their half of the box, though their
+        // letters are not (PlaceMeter saw to that): do not clip, only blank rows overlap.
+        const int top = PlaceLineInRow(split, font.lineHeight, font.inkTop, font.inkBottom);
+        RECT upRect = { padding, top, width - padding, top + font.lineHeight };
+        RECT downRect = { padding, split + top, width - padding, split + top + font.lineHeight };
+        const UINT textFlags = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP;
         DrawTextW(memory, g_state.upText.c_str(), -1, &upRect, textFlags);
         DrawTextW(memory, g_state.downText.c_str(), -1, &downRect, textFlags);
     }
@@ -552,26 +541,23 @@ bool PaintMeter(HWND window, POINT destination, int width, int height, UINT dpi,
 }
 
 // PaintMeter, unless the slot's window already shows exactly this picture.
-bool PaintSlot(MeterSlot& slot, POINT destination, int width, int height, UINT dpi,
-               HFONT stackedFont, int rowHeight) {
+bool PaintSlot(MeterSlot& slot, POINT destination, int width, int height, UINT dpi, const MeterFont& font) {
     PaintedMeter picture;
     picture.destination = destination;
     picture.width = width;
     picture.height = height;
     picture.dpi = dpi;
-    picture.rowHeight = stackedFont ? rowHeight : 0;
+    picture.lineHeight = font.lineHeight;
     picture.upColor = g_state.upColor;
     picture.downColor = g_state.downColor;
-    picture.font = g_state.fontFamily + L'|' + std::to_wstring(g_state.fontSize) + L'|' +
-                   std::to_wstring(g_state.fontStyle);
-    picture.text = stackedFont
-        ? g_state.upHead + L'\n' + g_state.upUnit + L'\n' + g_state.downHead + L'\n' + g_state.downUnit +
-          L'\n' + g_state.upHeadWidest + L'\n' + g_state.downHeadWidest
+    picture.font = g_fontKey;
+    picture.text = font.stacked
+        ? g_state.upHead + L'\n' + g_state.upUnit + L'\n' + g_state.downHead + L'\n' + g_state.downUnit
         : g_state.upText + L'\n' + g_state.downText;
     const ULONGLONG now = GetTickCount64();
     if (slot.painted && picture == slot.lastPaint && now - slot.paintedAt < REPAINT_AFTER_MS) return true;
 
-    slot.painted = PaintMeter(slot.window, destination, width, height, dpi, stackedFont, rowHeight);
+    slot.painted = PaintMeter(slot.window, destination, width, height, dpi, font);
     if (!slot.painted) return false;
     slot.lastPaint = std::move(picture);
     slot.paintedAt = now;
@@ -593,8 +579,7 @@ void RenderOverlay(MeterSlot& slot) {
     const MeterPlacement placement = PlaceMeter(slot, taskbar, edge, dpi);
     const RECT& target = placement.target;
     POINT destination = { target.left, target.top };
-    if (PaintSlot(slot, destination, target.right - target.left, target.bottom - target.top, dpi,
-                  placement.stackedFont, placement.rowHeight)) {
+    if (PaintSlot(slot, destination, target.right - target.left, target.bottom - target.top, dpi, placement.font)) {
         const UINT show = IsWindowVisible(slot.window) ? 0 : SWP_SHOWWINDOW;
         SetWindowPos(slot.window, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | show);
@@ -611,26 +596,13 @@ void RenderOverlay(MeterSlot& slot) {
 // child windows require the manifest's Windows 8+ declaration.
 void RenderEmbedded(MeterSlot& slot) {
     // Lay out against the taskbar window's own rectangle: the child's position is
-    // relative to it, so an auto-hiding taskbar carries the meter as it slides.
-    RECT taskbar = {};
-    UINT edge = ABE_BOTTOM;
-    bool placed = false;
-    if (slot.primary) {
-        RECT docked = {};
-        placed = GetTaskbarPosition(&docked, &edge) && GetWindowRect(slot.taskbar, &taskbar);
-    } else {
-        // A slid-away (auto-hidden) taskbar still places its child; it slides too.
-        HMONITOR monitor = nullptr;
-        bool shown = false;
-        placed = GetSecondaryTaskbar(slot.taskbar, &taskbar, &edge, &monitor, &shown);
-    }
-    if (!placed) {
-        ShowWindow(slot.window, SW_HIDE);
-        return;
-    }
+    // relative to it, so an auto-hiding taskbar carries the meter as it slides
+    // (which is why it does not matter whether the taskbar is shown right now).
+    TaskbarWindow taskbar = {};
+    if (!ReadTaskbarWindow(slot.taskbar, &taskbar)) return;   // hidden, and its children with it
     UINT dpi = GetDpiForWindow(slot.taskbar);
     if (dpi == 0) dpi = GetDpiForSystem();
-    const MeterPlacement placement = PlaceMeter(slot, taskbar, edge, dpi);
+    const MeterPlacement placement = PlaceMeter(slot, taskbar.rect, taskbar.edge, dpi);
     RECT target = placement.target;
     const int width = target.right - target.left;
     const int height = target.bottom - target.top;
@@ -638,7 +610,7 @@ void RenderEmbedded(MeterSlot& slot) {
     // taskbar is mirrored (right-to-left layouts).
     MapWindowPoints(nullptr, slot.taskbar, reinterpret_cast<POINT*>(&target), 2);
     POINT destination = { target.left, target.top };
-    if (PaintSlot(slot, destination, width, height, dpi, placement.stackedFont, placement.rowHeight)) {
+    if (PaintSlot(slot, destination, width, height, dpi, placement.font)) {
         // Above the taskbar's own child windows (its XAML host covers the whole bar).
         const UINT show = IsWindowVisible(slot.window) ? 0 : SWP_SHOWWINDOW;
         SetWindowPos(slot.window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | show);
@@ -714,7 +686,9 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL:
-    case WM_CONTEXTMENU:
+        return 0;
+    case WM_CONTEXTMENU:   // a right-click, by way of DefWindowProc
+        PostMessageW(g_notify, g_menuMessage, 0, 0);
         return 0;
     case WM_APPCOMMAND:
         return TRUE;
@@ -901,7 +875,6 @@ void Shutdown() {
     for (MeterSlot& slot : g_slots) DestroySlotWindow(slot);
     g_slots.clear();
     ClearFonts();
-    ClearStackedFont();
     // Free snapshots that were still queued.
     MSG pending;
     while (PeekMessageW(&pending, g_host, WM_METER_STATE, WM_METER_STATE, PM_REMOVE)) {
@@ -996,10 +969,11 @@ DWORD WINAPI MeterThread(void*) {
 
 }  // namespace
 
-bool StartMeterHost(HWND notifyWindow, UINT openMessage) {
+bool StartMeterHost(HWND notifyWindow, UINT openMessage, UINT menuMessage) {
     if (g_thread) return g_host != nullptr;
     g_notify = notifyWindow;
     g_openMessage = openMessage;
+    g_menuMessage = menuMessage;
     g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_ready) return false;
     g_thread = CreateThread(nullptr, 0, MeterThread, nullptr, 0, nullptr);

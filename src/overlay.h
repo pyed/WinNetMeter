@@ -21,20 +21,46 @@ inline bool IsWindowRectFullscreen(const RECT& wnd, const RECT& monitor, int tol
            wnd.bottom >= monitor.bottom - tolerance;
 }
 
-// The meter box: 132 x 40 logical px, shrunk to fit inside the taskbar. A
-// stacked meter (stackedHeight > 0, see IsStackedMeterTaskbar) is instead as
-// wide as the taskbar allows and stackedHeight physical px tall.
+// window moved as little as possible to lie inside area. One that is larger than
+// area starts at its top left corner, which keeps the title bar in reach.
+inline RECT MoveRectInside(const RECT& window, const RECT& area) {
+    const int width = window.right - window.left;
+    const int height = window.bottom - window.top;
+    int x = window.left;
+    int y = window.top;
+    if (x > area.right - width) x = area.right - width;
+    if (y > area.bottom - height) y = area.bottom - height;
+    if (x < area.left) x = area.left;
+    if (y < area.top) y = area.top;
+    return { x, y, x + width, y + height };
+}
+
+// The meter box: 132 x 40 logical px, wider if the text needs it (textWidth
+// physical px, margins included), shrunk to fit inside the taskbar. A stacked
+// meter (stackedHeight > 0, see IsStackedMeterTaskbar) is instead as wide as the
+// taskbar allows and stackedHeight physical px tall.
 inline void CalculateMeterBox(const RECT& taskbar, UINT dpi, int* width, int* height, int* padding,
-                              int stackedHeight = 0) {
+                              int stackedHeight = 0, int textWidth = 0) {
     const int barWidth = taskbar.right - taskbar.left;
     const int barHeight = taskbar.bottom - taskbar.top;
     *padding = ScaleOverlay(2, dpi) > 0 ? ScaleOverlay(2, dpi) : 1;
     *width = stackedHeight > 0 ? barWidth : ScaleOverlay(132, dpi);
     *height = stackedHeight > 0 ? stackedHeight : ScaleOverlay(40, dpi);
+    if (*width < textWidth) *width = textWidth;
     if (*width > barWidth - 2 * *padding) *width = barWidth - 2 * *padding;
     if (*height > barHeight - 2 * *padding) *height = barHeight - 2 * *padding;
     if (*width < 1) *width = 1;
     if (*height < 1) *height = 1;
+}
+
+// Where a line of text starts in a row: centred, moved only as far as keeps its
+// letters (inkTop to inkBottom, in rows from the top of the line) off the row's
+// first and last pixel. A line may be taller than its row; its letters should not.
+inline int PlaceLineInRow(int rowHeight, int lineHeight, int inkTop, int inkBottom) {
+    int top = (rowHeight - lineHeight) / 2;
+    if (top + inkBottom > rowHeight - 1) top = rowHeight - 1 - inkBottom;
+    if (top + inkTop < 1) top = 1 - inkTop;
+    return top;
 }
 
 // Vertical taskbars narrower than the 132 px meter get a stacked meter: as wide
@@ -47,11 +73,11 @@ inline bool IsStackedMeterTaskbar(const RECT& taskbar, UINT edge, UINT dpi) {
 }
 
 inline RECT CalculateTaskbarOverlayRect(const RECT& taskbar, UINT edge, UINT dpi, int logicalOffset = 0,
-                                        int stackedHeight = 0) {
+                                        int stackedHeight = 0, int textWidth = 0) {
     const int barWidth = taskbar.right - taskbar.left;
     const int barHeight = taskbar.bottom - taskbar.top;
     int width = 0, height = 0, padding = 0;
-    CalculateMeterBox(taskbar, dpi, &width, &height, &padding, stackedHeight);
+    CalculateMeterBox(taskbar, dpi, &width, &height, &padding, stackedHeight, textWidth);
 
     int x = taskbar.left + (barWidth - width) / 2;
     int y = taskbar.top + (barHeight - height) / 2;
@@ -100,14 +126,15 @@ inline bool IsTrayAtStart(const TaskbarLayout& layout) {
 // (right on horizontal taskbars, down on vertical ones), relative to the anchor.
 // On a mirrored taskbar the anchors mirror too ("left edge" is then the start of
 // the taskbar, at the right, away from the tray); offsets stay left to right.
+// A meter widened for its text (textWidth) grows away from what it is next to.
 inline RECT CalculateAnchoredMeterRect(const TaskbarLayout& layout, UINT dpi, MeterAnchor anchor, int logicalOffset,
-                                       int stackedHeight = 0) {
+                                       int stackedHeight = 0, int textWidth = 0) {
     if (anchor == MeterAnchor::Legacy) {
-        return CalculateTaskbarOverlayRect(layout.taskbar, layout.edge, dpi, logicalOffset, stackedHeight);
+        return CalculateTaskbarOverlayRect(layout.taskbar, layout.edge, dpi, logicalOffset, stackedHeight, textWidth);
     }
     const RECT& taskbar = layout.taskbar;
     int width = 0, height = 0, padding = 0;
-    CalculateMeterBox(taskbar, dpi, &width, &height, &padding, stackedHeight);
+    CalculateMeterBox(taskbar, dpi, &width, &height, &padding, stackedHeight, textWidth);
     const int gap = ScaleOverlay(4, dpi);
     const int offset = ScaleOverlay(logicalOffset, dpi);
     const bool hasTray = IsUsableTaskbarPart(layout.tray, taskbar);
@@ -227,6 +254,10 @@ inline void ApplyOverlayAlpha(BYTE* pixels, int width, int height, int stride,
             BYTE coverage = pixel[0];
             if (pixel[1] > coverage) coverage = pixel[1];
             if (pixel[2] > coverage) coverage = pixel[2];
+            if (!coverage) {   // background, most of the meter: its colour is already 0
+                pixel[3] = minimumAlpha;
+                continue;
+            }
             pixel[0] = static_cast<BYTE>((static_cast<unsigned>(GetBValue(color)) * coverage) / 255U);
             pixel[1] = static_cast<BYTE>((static_cast<unsigned>(GetGValue(color)) * coverage) / 255U);
             pixel[2] = static_cast<BYTE>((static_cast<unsigned>(GetRValue(color)) * coverage) / 255U);
