@@ -1077,6 +1077,10 @@ if ($Check -eq 'Imports') {
     exit 0
 }
 
+# An adapter that does not exist: nothing is measured, so speeds stay at zero and totals as
+# they are. For checks that rely on either, which this computer's real traffic would break.
+$noTraffic = "[Network]`r`nAdapter=00FF00FF00000000`r`nAdapterName=x00470068006F00730074`r`n"
+
 $testSettings = if ($Check -eq 'FormattingDisplay') {
     "[Overlay]`r`nShowWidget=1`r`nMinimumSpeedUnit=MB/s`r`nDecimalPlaces=1`r`nDownloadColor=1971210`r`nUploadColor=6592200`r`n"
 } elseif ($Check -eq 'ThemeColors') {
@@ -1094,8 +1098,8 @@ $testSettings = if ($Check -eq 'FormattingDisplay') {
     # two-line meter on a 48 px taskbar, so the stacked font has to be fitted down.
     "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nAllTaskbars=1`r`nFontSize=10.0`r`nUploadPrefix=x00550070`r`nDownloadPrefix=x0044006E`r`nDecimalPlaces=1`r`nDownloadColor=16711935`r`nUploadColor=16711935`r`n"
 } elseif ($Check -eq 'IdleRedraws') {
-    # Text that cannot change ("0 GB/s"); no tray icon, so nothing moves the meter.
-    "[General]`r`nShowTrayIcon=0`r`n[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nMinimumSpeedUnit=GB/s`r`nDecimalPlaces=0`r`n"
+    # Text that cannot change ("0 GB/s"); no tray icon of its own to move the meter.
+    "[General]`r`nShowTrayIcon=0`r`n[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nMinimumSpeedUnit=GB/s`r`nDecimalPlaces=0`r`n" + $noTraffic
 } elseif ($Check -eq 'StartMenu') {
     # Magenta "WWWW 0 GB/s" on both lines: a constant patch of unmistakable pixels.
     "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nDownloadColor=16711935`r`nUploadColor=16711935`r`nDownloadPrefix=x0057005700570057`r`nUploadPrefix=x0057005700570057`r`nMinimumSpeedUnit=GB/s`r`nDecimalPlaces=0`r`n"
@@ -1106,9 +1110,9 @@ $testSettings = if ($Check -eq 'FormattingDisplay') {
     # 30 pt is too tall for two lines on any taskbar. Magenta for pixel checks.
     "[General]`r`nShowTrayIcon=0`r`n[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nFontSize=30.0`r`nMinimumSpeedUnit=MB/s`r`nDecimalPlaces=1`r`nDownloadColor=16711935`r`nUploadColor=16711935`r`n"
 } elseif ($Check -eq 'CustomizationTotals') {
-    # The adapter does not exist, so that no real traffic is added to the totals. The app
-    # does that from two seconds after its start, which a slow machine gets to in this check.
-    "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nDownloadPrefix=x0044003A`r`nUploadPrefix=x0055003A`r`nDownloadColor=1971210`r`nUploadColor=6592200`r`nFontFamily=Arial`r`nFontSize=11.0`r`nFontStyle=0`r`nTaskbarOffset=37`r`nMinimumSpeedUnit=GB/s`r`nDecimalPlaces=0`r`n[Totals]`r`nDownloaded=8388608`r`nUploaded=3145728`r`nSince=2024-02-29`r`n[Network]`r`nAdapter=00FF00FF00000000`r`nAdapterName=x00470068006F00730074`r`n"
+    # The totals are compared exactly. The app adds traffic to them from two seconds after
+    # its start, which a slow machine gets to in this check.
+    "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nDownloadPrefix=x0044003A`r`nUploadPrefix=x0055003A`r`nDownloadColor=1971210`r`nUploadColor=6592200`r`nFontFamily=Arial`r`nFontSize=11.0`r`nFontStyle=0`r`nTaskbarOffset=37`r`nMinimumSpeedUnit=GB/s`r`nDecimalPlaces=0`r`n[Totals]`r`nDownloaded=8388608`r`nUploaded=3145728`r`nSince=2024-02-29`r`n" + $noTraffic
 } else {
     # Most checks exercise the separate overlay window; embedded mode has its own.
     "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`n"
@@ -2377,30 +2381,47 @@ try {
             # Meter windows count their paints in the WinNetMeter.Paints property.
             $main = Get-AppWindow $session $mainClass
             $paints = { param([IntPtr]$hwnd) [WinNetMeterNative]::GetPropW($hwnd, 'WinNetMeter.Paints').ToInt64() }
+            # Other programs can cause paints: a settings broadcast makes the meter draw afresh,
+            # their tray icons move it. So a measurement with paints is repeated, twice at most:
+            # paints by the refresh itself would show in every one of them.
+            $redraws = {
+                param([IntPtr]$hwnd, [scriptblock]$during)
+                $from = New-Object WinNetMeterNative+RECT
+                $to = New-Object WinNetMeterNative+RECT
+                for ($attempt = 1; $attempt -le 3; ++$attempt) {
+                    [void][WinNetMeterNative]::GetWindowRect($hwnd, [ref]$from)
+                    $before = & $paints $hwnd
+                    & $during
+                    $count = (& $paints $hwnd) - $before
+                    if ($count -eq 0) { break }
+                    [void][WinNetMeterNative]::GetWindowRect($hwnd, [ref]$to)
+                    Write-Host "IDLE_REDRAWS attempt ${attempt}: $count paints; the meter was at x=$($from.Left)..$($from.Right), now x=$($to.Left)..$($to.Right)"
+                }
+                $count
+            }
             $overlay = Get-AppWindow $session 'WinNetMeterOverlay'
             Start-Sleep -Milliseconds 1500
             $start = & $paints $overlay.Handle
             Assert-True ($start -ge 1) 'The meter reports no paints'
-            Start-Sleep -Milliseconds 3500   # at least three refreshes
-            $idle = (& $paints $overlay.Handle) - $start
-
-            $probe = [WinNetMeterNative]::CreateWindowExW(
-                0, 'STATIC', 'WinNetMeter move probe', 0x10CF0000,
-                100, 100, 400, 200, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)
-            Assert-True ($probe -ne [IntPtr]::Zero) 'Failed to create the move probe'
-            try {
-                [void][WinNetMeterNative]::SetForegroundWindow($probe)
-                [WinNetMeterNative]::NotifyWinEvent(3, $probe, 0, 0)
-                for ($step = 0; $step -lt 30; ++$step) {
-                    [void][WinNetMeterNative]::SetWindowPos($probe, [IntPtr]::Zero, 100 + 5 * $step, 100, 400, 200, 0x0014)
-                    [WinNetMeterNative]::NotifyWinEvent(0x800B, $probe, 0, 0)
-                    Start-Sleep -Milliseconds 20
+            $idle = & $redraws $overlay.Handle { Start-Sleep -Milliseconds 3500 }   # at least three refreshes
+            $moves = & $redraws $overlay.Handle {
+                $probe = [WinNetMeterNative]::CreateWindowExW(
+                    0, 'STATIC', 'WinNetMeter move probe', 0x10CF0000,
+                    100, 100, 400, 200, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)
+                Assert-True ($probe -ne [IntPtr]::Zero) 'Failed to create the move probe'
+                try {
+                    [void][WinNetMeterNative]::SetForegroundWindow($probe)
+                    [WinNetMeterNative]::NotifyWinEvent(3, $probe, 0, 0)
+                    for ($step = 0; $step -lt 30; ++$step) {
+                        [void][WinNetMeterNative]::SetWindowPos($probe, [IntPtr]::Zero, 100 + 5 * $step, 100, 400, 200, 0x0014)
+                        [WinNetMeterNative]::NotifyWinEvent(0x800B, $probe, 0, 0)
+                        Start-Sleep -Milliseconds 20
+                    }
+                    Start-Sleep -Milliseconds 300
+                } finally {
+                    [void][WinNetMeterNative]::DestroyWindow($probe)
                 }
-                Start-Sleep -Milliseconds 300
-            } finally {
-                [void][WinNetMeterNative]::DestroyWindow($probe)
             }
-            $moves = (& $paints $overlay.Handle) - $start - $idle
             Assert-True ($idle -eq 0 -and $moves -eq 0) "An unchanged meter was redrawn: $idle times in 3.5 s, $moves times while a window moved"
 
             # A real change is drawn: one decimal place turns "0 GB/s" into "0.0 GB/s".
@@ -2416,8 +2437,7 @@ try {
             Start-Sleep -Milliseconds 1500
             $childStart = & $paints $child.Handle
             Assert-True ($childStart -ge 1) 'The embedded meter reports no paints'
-            Start-Sleep -Milliseconds 3500
-            $childIdle = (& $paints $child.Handle) - $childStart
+            $childIdle = & $redraws $child.Handle { Start-Sleep -Milliseconds 3500 }
             Assert-True ($childIdle -eq 0) "An unchanged embedded meter was redrawn $childIdle times in 3.5 s"
             "IDLE_REDRAWS overlay: $start paints to start, then $idle in 3.5 s and $moves during 30 window moves; embedded: $childIdle in 3.5 s"
             'IDLE_REDRAWS_OK'
