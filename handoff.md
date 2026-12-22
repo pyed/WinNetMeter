@@ -17,7 +17,7 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
 - Previous release: **v0.3.0** (tag `v0.3.0`, 2026-10-09), x64 and ARM64.
   0.2.0 (same day) completed the plan below, driven by the second audit (2026-10-08).
 - Last completed milestone: **M18** (an app icon of its own), 2026-12-22, on top of **M17**
-  (fourth audit: usability, size and cost), same day. Both are in PR 6 and **not released**;
+  (fourth audit: usability, size and cost), same day. Both came in through PR 6, **not released**;
   `version.h` still says 0.3.1. Before them, **M16** (0.3.1: audit
   fixes) and **M15** (0.3.0: embedded by default, redraw skipping, ARM64).
   See "Open items" for what next.
@@ -26,8 +26,8 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
 
 ## Open items
 
-- **M17 and M18 are in PR 6**, not merged. Its CI has to be green on both architectures before a
-  release; the end of M17 says what the first run found.
+- **M17 and M18 are on `main` but not released** (PR 6, to be merged only with CI green on both
+  architectures). The end of M17 says what its first two CI runs found.
 - Ideas from the fourth audit, not decided: usage today and this month next to the running
   total; a tooltip on the meter with the adapter and totals; check boxes that apply at once like
   every other setting (closing the window now drops a ticked box silently); a dark settings
@@ -880,7 +880,15 @@ Each defect below was reproduced on the old exe before it was fixed.
 - First CI run (PR 6, run 51081709657, on `313806d`, so with M18): build, unit tests and PE checks
   pass on x64 and ARM64; so do 29 of the 30 behavioral checks, at 100% scaling, the four new ones
   included. `AdapterSelection` failed on both, on the "vSwitch" entry above. With that fixed, all
-  33 checks pass on the dev machine, but it has no such adapter: only CI shows the fix at work.
+  33 checks pass on the dev machine, which has no such adapter.
+- Second CI run (51083908991, on `084533c`): "vSwitch" is marked hidden on both architectures (the
+  unit tests print the list), and ARM64 is green. On x64 `CustomizationTotals` failed: "Meter
+  reset changed persistent totals". An old weakness of the check: the app adds real traffic to the
+  totals from two seconds after its start, and this time the check compared them after that. Its
+  settings file now chooses an adapter that does not exist, so nothing is added; the assertions
+  are unchanged. With 1.5 s more before the reset and a ping running, 4 of 4 failed before and
+  4 of 4 pass now. `UnreadableSettings` expects an exact "0 B" with the real adapter, but reads
+  it right after the start.
 - Not tested for want of a second monitor: a monitor that really goes away (the check moves the
   hidden window instead), and whether the hidden window rescales when its monitor's DPI changes.
 - No new settings key; `SETTINGS_VERSION` stays 3 and `version.h` stays 0.3.1. The next release

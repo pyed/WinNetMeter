@@ -1106,7 +1106,9 @@ $testSettings = if ($Check -eq 'FormattingDisplay') {
     # 30 pt is too tall for two lines on any taskbar. Magenta for pixel checks.
     "[General]`r`nShowTrayIcon=0`r`n[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nFontSize=30.0`r`nMinimumSpeedUnit=MB/s`r`nDecimalPlaces=1`r`nDownloadColor=16711935`r`nUploadColor=16711935`r`n"
 } elseif ($Check -eq 'CustomizationTotals') {
-    "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nDownloadPrefix=x0044003A`r`nUploadPrefix=x0055003A`r`nDownloadColor=1971210`r`nUploadColor=6592200`r`nFontFamily=Arial`r`nFontSize=11.0`r`nFontStyle=0`r`nTaskbarOffset=37`r`nMinimumSpeedUnit=GB/s`r`nDecimalPlaces=0`r`n[Totals]`r`nDownloaded=8388608`r`nUploaded=3145728`r`nSince=2024-02-29`r`n"
+    # The adapter does not exist, so that no real traffic is added to the totals. The app
+    # does that from two seconds after its start, which a slow machine gets to in this check.
+    "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`nDownloadPrefix=x0044003A`r`nUploadPrefix=x0055003A`r`nDownloadColor=1971210`r`nUploadColor=6592200`r`nFontFamily=Arial`r`nFontSize=11.0`r`nFontStyle=0`r`nTaskbarOffset=37`r`nMinimumSpeedUnit=GB/s`r`nDecimalPlaces=0`r`n[Totals]`r`nDownloaded=8388608`r`nUploaded=3145728`r`nSince=2024-02-29`r`n[Network]`r`nAdapter=00FF00FF00000000`r`nAdapterName=x00470068006F00730074`r`n"
 } else {
     # Most checks exercise the separate overlay window; embedded mode has its own.
     "[Overlay]`r`nShowWidget=1`r`nEmbed=0`r`n"
