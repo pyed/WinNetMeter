@@ -103,7 +103,7 @@ The executable links the C/C++ runtime statically with `/MT`; only standard Wind
 
 ## Credits
 
-WinNetMeter is an independent native C++20 rewrite inspired by [NetworkMonitorLite](https://github.com/mcagriaksoy/NetworkMonitorLite) by mcagriaksoy. It is not affiliated with or endorsed by the original project or author. The application icon comes from that project (Apache License 2.0); it was re-encoded here to take less space, with no change to the picture.
+WinNetMeter is an independent native C++20 rewrite inspired by [NetworkMonitorLite](https://github.com/mcagriaksoy/NetworkMonitorLite) by mcagriaksoy. It is not affiliated with or endorsed by the original project or author. The application icon is WinNetMeter's own.
 
 ## License
 

@@ -16,8 +16,9 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
   deployed on the dev machine (the running copy is still 0.3.0).
 - Previous release: **v0.3.0** (tag `v0.3.0`, 2026-10-09), x64 and ARM64.
   0.2.0 (same day) completed the plan below, driven by the second audit (2026-10-08).
-- Last completed milestone: **M17** (fourth audit: usability, size and cost), 2026-12-22. **Not
-  released**, not run on CI; `version.h` still says 0.3.1. Before it, **M16** (0.3.1: audit
+- Last completed milestone: **M18** (an app icon of its own), 2026-12-22, on top of **M17**
+  (fourth audit: usability, size and cost), same day. **Neither is released** or has run on CI;
+  `version.h` still says 0.3.1. Before them, **M16** (0.3.1: audit
   fixes) and **M15** (0.3.0: embedded by default, redraw skipping, ARM64).
   See "Open items" for what next.
 - Third audit, 2026-11-14: see "Audit findings (2026-11-14)". All of it was addressed in
@@ -25,10 +26,7 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
 
 ## Open items
 
-- **M17 has not run on CI**: push it to a branch and look at both architectures before a release.
-- **The app icon is NetworkMonitorLite's logo**, its name readable in the images from 64 px up,
-  and it is pure white: invisible on a light title bar or in a light Explorer window. The owner
-  has to decide whether to replace it; nothing in the code depends on the picture.
+- **M17 and M18 have not run on CI**: push them to a branch and look at both architectures before a release.
 - Ideas from the fourth audit, not decided: usage today and this month next to the running
   total; a tooltip on the meter with the adapter and totals; check boxes that apply at once like
   every other setting (closing the window now drops a ticked box silently); a dark settings
@@ -880,3 +878,20 @@ Each defect below was reproduced on the old exe before it was fixed.
   hidden window instead), and whether the hidden window rescales when its monitor's DPI changes.
 - No new settings key; `SETTINGS_VERSION` stays 3 and `version.h` stays 0.3.1. The next release
   should be 0.4.0: the menu, the keys and the adapter list change what users see.
+
+### M18: an app icon of its own (2026-12-22, not released)
+- `src/icon.ico` was NetworkMonitorLite's logo: another project's name, readable from 64 px up,
+  and pure white, so invisible on a light title bar. It is now an original picture: a white up
+  arrow and a white down arrow on a blue (`#1769D1`) rounded square, no text. The owner chose it
+  from three candidates shown at 16-256 px on white and black (the others: an orange and a blue
+  arrow without a tile; a dark tile with small arrows and speed bars).
+- Geometry, on a 16-unit grid: tile 0-16 with corner radius 3.5; arrows 6 wide (x 2-8 and 8-14),
+  y 3-13, head 4 high, shaft 2 wide. Every size was drawn on its own with the arrow edges rounded
+  to whole pixels, not scaled down, so the shafts are sharp at 16 px. The script was a throwaway.
+- Same sizes and format as M17: 16, 24, 32 and 48 px as 32-bit BMP, 64, 72, 96, 128 and 256 px as
+  PNG. Flat colors compress well: 99,042 -> 23,438 bytes, exe 371,712 -> 296,448 bytes.
+- No code or test changed; resource ID 1 stays. The README credit no longer mentions the icon.
+- Verified on the dev machine (x64, 300% scaling): `.\build.bat` exit 0, no warnings;
+  `.\run_tests.bat` ALL TESTS PASSED; `Metadata` and `WindowStyles` pass; a `PrintWindow` capture
+  of an isolated test instance shows the icon in the settings window's title bar. The other
+  integration checks were not run again. The deployed copy was not touched.
