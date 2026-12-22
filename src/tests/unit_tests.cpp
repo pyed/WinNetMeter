@@ -415,6 +415,13 @@ void TestHiddenAdapters() {
     assert(!IsHiddenAdapter(L"Local Area Connection* 10", IfOperStatusUp, 4096));   // a mobile hotspot
     assert(!IsHiddenAdapter(L"Dock Ethernet", IfOperStatusNotPresent, 1));
     assert(!IsHiddenAdapter(nullptr, IfOperStatusUp, 0));
+    // Hyper-V, as named on CI's machines: the inside of a switch is hidden, the
+    // adapter it gives this computer is not.
+    assert(IsHiddenAdapter(L"vSwitch (Default Switch)", IfOperStatusUp, 0));
+    assert(IsHiddenAdapter(L"vSwitch (nat)", IfOperStatusUp, 0));
+    assert(!IsHiddenAdapter(L"vSwitch (nat)", IfOperStatusUp, 123456));
+    assert(!IsHiddenAdapter(L"vEthernet (Default Switch)", IfOperStatusUp, 0));
+    assert(!IsHiddenAdapter(L"vSwitch lab", IfOperStatusUp, 0));   // someone's own name
     printf("PASS: TestHiddenAdapters\n");
 }
 

@@ -1694,7 +1694,8 @@ try {
             Assert-True ((Get-IniString 'Network' 'Adapter') -eq 'auto') 'Switching back to Automatic was not saved'
 
             # Every usable adapter Windows shows is listed. The ones it hides ("Local Area
-            # Connection* 3", Teredo, ...) are only when they have carried traffic.
+            # Connection* 3", Teredo, on CI also "vSwitch (nat)") are only when they have
+            # carried traffic.
             $listed = @(for ($i = 1; $i -lt $count; ++$i) { Get-ComboText $combo $i })
             $types = @(6, 71, 117, 23, 53, 131, 243, 244)   # GetAdapters in network.cpp
             $all = @(Get-NetAdapter -IncludeHidden | Where-Object InterfaceType -in $types)

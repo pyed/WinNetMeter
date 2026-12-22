@@ -17,7 +17,7 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
 - Previous release: **v0.3.0** (tag `v0.3.0`, 2026-10-09), x64 and ARM64.
   0.2.0 (same day) completed the plan below, driven by the second audit (2026-10-08).
 - Last completed milestone: **M18** (an app icon of its own), 2026-12-22, on top of **M17**
-  (fourth audit: usability, size and cost), same day. **Neither is released** or has run on CI;
+  (fourth audit: usability, size and cost), same day. Both are in PR 6 and **not released**;
   `version.h` still says 0.3.1. Before them, **M16** (0.3.1: audit
   fixes) and **M15** (0.3.0: embedded by default, redraw skipping, ARM64).
   See "Open items" for what next.
@@ -26,7 +26,8 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
 
 ## Open items
 
-- **M17 and M18 have not run on CI**: push them to a branch and look at both architectures before a release.
+- **M17 and M18 are in PR 6**, not merged. Its CI has to be green on both architectures before a
+  release; the end of M17 says what the first run found.
 - Ideas from the fourth audit, not decided: usage today and this month next to the running
   total; a tooltip on the meter with the adapter and totals; check boxes that apply at once like
   every other setting (closing the window now drops a ticked box silently); a dark settings
@@ -825,7 +826,11 @@ Each defect below was reproduced on the old exe before it was fixed.
   with its buttons under the taskbar. `MoveIntoWorkArea` when it opens.
 - **Adapter list**: 17 entries on this machine, 14 of them internal ("Local Area Connection*
   3", Teredo, 6to4). `IsHiddenAdapter` leaves out those named with an asterisk or not present,
-  unless they have carried traffic; here that is exactly the set `Get-NetAdapter` hides. A
+  unless they have carried traffic; here that is exactly the set `Get-NetAdapter` hides. CI's
+  machines have Hyper-V and showed one more kind, the inside of a virtual switch ("vSwitch
+  (nat)"; WSL and Docker create one too): recognized by name, same traffic rule. Windows' own
+  mark is NCF_HIDDEN (0x8) in `Characteristics` of the adapter's driver entry in the registry.
+  It agrees with `Get-NetAdapter` here, but would cost a registry lookup per adapter. A
   chosen adapter that is away was shown as an empty box, now as "Not connected: <name>"; it
   stays chosen. An adapter choice that cannot be saved is reported like any live change.
 - **`ResourceLeak` failed 2 of 9 runs** ("User objects changed (overlay): 70 -> 69"). Not
@@ -872,8 +877,10 @@ Each defect below was reproduced on the old exe before it was fixed.
   The meter was captured with a constant text before and after: with the owner's font settings,
   the defaults, 8 pt and 12 pt italic, 0 of 47,520 pixels differ. In 4,320 combinations of font,
   style, size, DPI and taskbar height, a probe found letters cut off in 2,214 before, 0 now.
-- **Not run on CI yet** (nothing was pushed), so not on ARM64 and not at 100% scaling. The pixel
-  thresholds of `MeterText` were checked at 100-300% with a probe that uses the same code.
+- First CI run (PR 6, run 51081709657, on `313806d`, so with M18): build, unit tests and PE checks
+  pass on x64 and ARM64; so do 29 of the 30 behavioral checks, at 100% scaling, the four new ones
+  included. `AdapterSelection` failed on both, on the "vSwitch" entry above. With that fixed, all
+  33 checks pass on the dev machine, but it has no such adapter: only CI shows the fix at work.
 - Not tested for want of a second monitor: a monitor that really goes away (the check moves the
   hidden window instead), and whether the hidden window rescales when its monitor's DPI changes.
 - No new settings key; `SETTINGS_VERSION` stays 3 and `version.h` stays 0.3.1. The next release

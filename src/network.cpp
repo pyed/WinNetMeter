@@ -152,7 +152,11 @@ static bool FetchRowByLuid(NET_LUID luid, MIB_IF_ROW2* row) {
 }
 
 bool IsHiddenAdapter(const wchar_t* alias, IF_OPER_STATUS status, ULONGLONG octets) {
-    return octets == 0 && (status == IfOperStatusNotPresent || (alias && wcschr(alias, L'*')));
+    // Windows' own mark (NCF_HIDDEN, in the driver's registry entry) is not in the
+    // interface table; these names and states stand in for it.
+    if (octets != 0) return false;
+    return status == IfOperStatusNotPresent ||
+           (alias && (wcschr(alias, L'*') || wcsncmp(alias, L"vSwitch (", 9) == 0));
 }
 
 int GetAdapters(AdapterInfo* out, int maxCount) {

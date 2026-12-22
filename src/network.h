@@ -30,8 +30,10 @@ struct AdapterInfo {
 
 // Interfaces Windows keeps out of its own Network Connections folder: internal
 // ones, named with an asterisk ("Local Area Connection* 3": WAN miniports, Wi-Fi
-// Direct), and ones that are not present (Teredo, 6to4). Any that has carried
-// traffic, such as a mobile hotspot's, still counts as visible.
+// Direct), the inside of a Hyper-V switch ("vSwitch (nat)", also with WSL and
+// Docker; its "vEthernet (nat)" is a normal one), and ones that are not present
+// (Teredo, 6to4). Any that has carried traffic, such as a mobile hotspot's, still
+// counts as visible.
 bool IsHiddenAdapter(const wchar_t* alias, IF_OPER_STATUS status, ULONGLONG octets);
 
 // Speed formatting. Bytes use binary multiples (1 KB/s = 1024 B/s). With bits,
