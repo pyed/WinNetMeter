@@ -1701,14 +1701,21 @@ try {
 
             # Every usable adapter Windows shows is listed. The ones it hides ("Local Area
             # Connection* 3", Teredo, on CI also "vSwitch (nat)") are only when they have
-            # carried traffic.
-            $listed = @(for ($i = 1; $i -lt $count; ++$i) { Get-ComboText $combo $i })
+            # carried traffic. Adapters come and go (a CI machine gets one soon after it starts),
+            # so fill the list afresh, as opening it does; only a difference that lasts counts.
             $types = @(6, 71, 117, 23, 53, 131, 243, 244)   # GetAdapters in network.cpp
-            $all = @(Get-NetAdapter -IncludeHidden | Where-Object InterfaceType -in $types)
-            $missing = @($all | Where-Object { -not $_.Hidden -and $_.Status -notin 'Disabled', 'Not Present' -and $_.Name -notin $listed } | ForEach-Object Name)
+            for ($attempt = 1; $attempt -le 3; ++$attempt) {
+                if ($attempt -gt 1) { Start-Sleep -Milliseconds 1000 }
+                [void][WinNetMeterNative]::SendMessageW($main.Handle, 0x0111, [IntPtr](101 -bor (7 -shl 16)), $combo)   # CBN_DROPDOWN
+                $count = [int][WinNetMeterNative]::SendMessageW($combo, 0x0146, [IntPtr]::Zero, [IntPtr]::Zero)
+                $listed = @(for ($i = 1; $i -lt $count; ++$i) { Get-ComboText $combo $i })
+                $all = @(Get-NetAdapter -IncludeHidden | Where-Object InterfaceType -in $types)
+                $missing = @($all | Where-Object { -not $_.Hidden -and $_.Status -notin 'Disabled', 'Not Present' -and $_.Name -notin $listed } | ForEach-Object Name)
+                $used = @(Get-NetAdapterStatistics -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.ReceivedBytes + $_.SentBytes -gt 0 } | ForEach-Object Name)
+                $noise = @($all | Where-Object { $_.Hidden -and $_.Name -in $listed -and $_.Name -notin $used } | ForEach-Object Name)
+                if ($missing.Count -eq 0 -and $noise.Count -eq 0) { break }
+            }
             Assert-True ($missing.Count -eq 0) "Adapters missing from the list: $($missing -join ', ')"
-            $used = @(Get-NetAdapterStatistics -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.ReceivedBytes + $_.SentBytes -gt 0 } | ForEach-Object Name)
-            $noise = @($all | Where-Object { $_.Hidden -and $_.Name -in $listed -and $_.Name -notin $used } | ForEach-Object Name)
             Assert-True ($noise.Count -eq 0) "Hidden, unused adapters in the list: $($noise -join ', ')"
             "ADAPTER_LIST $($listed.Count) listed ($($listed -join ', ')); Windows has $($all.Count), hides $(@($all | Where-Object Hidden).Count)"
 
@@ -1796,7 +1803,8 @@ try {
             $taskbar = [WinNetMeterNative]::GetTaskbar().rc
             $dpi = [WinNetMeterNative]::GetDpiForWindow($overlay.Handle)
             $gap = [int][Math]::Floor((4 * $dpi + 48) / 96)
-            # The meter renders on its own thread; wait for it to satisfy a placement.
+            # The meter renders on its own thread; wait for it to satisfy a placement. The tray and
+            # the app buttons are read again each time: other programs' icons change their size.
             $waitPlaced = {
                 param([scriptblock]$Placed)
                 $deadline = [Environment]::TickCount + 3000
@@ -1813,7 +1821,7 @@ try {
             Assert-True ([int][WinNetMeterNative]::SendMessageW($anchor, 0x0147, [IntPtr]::Zero, [IntPtr]::Zero) -eq 0) 'Default position is not next to the tray'
             $tray = [WinNetMeterNative]::TaskbarPart('TrayNotifyWnd')
             if ($tray) {
-                $placed = & $waitPlaced { param($r) $r.Right -eq ($tray.Left - $gap) }
+                $placed = & $waitPlaced { param($r) $now = [WinNetMeterNative]::TaskbarPart('TrayNotifyWnd'); $now -and $r.Right -eq ($now.Left - $gap) }
                 Assert-True ($null -ne $placed) "Meter is not $gap px left of the tray at x=$($tray.Left)"
             } elseif ($taskbar.Right - $taskbar.Left -gt $taskbar.Bottom - $taskbar.Top) {
                 # No usable tray window (an empty one on the Arm CI image): the far end instead.
@@ -1829,7 +1837,7 @@ try {
             Assert-True ((Get-IniString 'Overlay' 'TaskbarOffset') -eq '0') 'Changing the position did not reset the offset'
             $apps = [WinNetMeterNative]::TaskbarPart('ReBarWindow32/MSTaskSwWClass')
             if ($apps) {
-                $placed = & $waitPlaced { param($r) $r.Left -eq ($apps.Right + $gap) }
+                $placed = & $waitPlaced { param($r) $now = [WinNetMeterNative]::TaskbarPart('ReBarWindow32/MSTaskSwWClass'); $now -and $r.Left -eq ($now.Right + $gap) }
                 Assert-True ($null -ne $placed) "Meter is not $gap px right of the app buttons at x=$($apps.Right)"
             }
 
@@ -1995,9 +2003,11 @@ try {
                 if ($tray -and $taskbar.Right - $taskbar.Left -gt $taskbar.Bottom - $taskbar.Top) {
                     $dpi = [WinNetMeterNative]::GetDpiForWindow($primaryWindow)
                     $gap = [int][Math]::Floor((4 * $dpi + 48) / 96)
-                    $expected = $fakeRect.Right - ($taskbar.Right - $tray.Left) - $gap
                     $deadline = [Environment]::TickCount + 3000
                     do {
+                        # Read again each time: other programs' icons change the size of the tray.
+                        $tray = [WinNetMeterNative]::TaskbarPart('TrayNotifyWnd')
+                        $expected = if ($tray) { $fakeRect.Right - ($taskbar.Right - $tray.Left) - $gap }
                         $meter = @(& $onFake) | Select-Object -First 1
                         $placed = $null -ne $meter -and $meter.Rect.Right -eq $expected
                         if (-not $placed) { Start-Sleep -Milliseconds 50 }

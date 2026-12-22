@@ -27,7 +27,7 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
 ## Open items
 
 - **M17 and M18 are on `main` but not released** (PR 6, to be merged only with CI green on both
-  architectures). The end of M17 says what its first three CI runs found.
+  architectures). The end of M17 says what its CI runs found.
 - Ideas from the fourth audit, not decided: usage today and this month next to the running
   total; a tooltip on the meter with the adapter and totals; check boxes that apply at once like
   every other setting (closing the window now drops a ticked box silently); a dark settings
@@ -265,7 +265,7 @@ DWM-composed screen pixels.
 - UIAccess would also place a window above Start, but needs a signed exe installed under
   Program Files. Not pursued (incompatible with portable, unsigned distribution).
 
-## Dev machine notes
+## Dev machine and CI notes
 
 - Windows 11 build 26300, one 3840x2160 monitor at 300% scaling, dark taskbar, centered icons.
   On 2026-10-09 the display was 1280x720 at 100% instead (changed outside this work); all
@@ -277,6 +277,11 @@ DWM-composed screen pixels.
   and 0.2.0 exes and settings are kept next to the originals as `*.0.1.6.bak` and
   `*.0.2.0.bak`.
 - `NoDefaultCurrentDirectoryInExePath=1` is set (see `CLAUDE.md`).
+- **CI machines are not quiet**, least of all in their first minutes: traffic flows, other
+  programs' tray icons come and move the meter, a network adapter arrives late (x64). So a check
+  must not compare the app with something it read once, or with values that traffic changes. Read
+  it again while waiting, use `$noTraffic`, or repeat a disturbed measurement. Left as it is:
+  `UnreadableSettings` expects "0 B" with the real adapter, but is done 1.2 s after its start.
 
 ## Milestone log
 
@@ -877,29 +882,27 @@ Each defect below was reproduced on the old exe before it was fixed.
   The meter was captured with a constant text before and after: with the owner's font settings,
   the defaults, 8 pt and 12 pt italic, 0 of 47,520 pixels differ. In 4,320 combinations of font,
   style, size, DPI and taskbar height, a probe found letters cut off in 2,214 before, 0 now.
-- First CI run (PR 6, run 51081709657, on `313806d`, so with M18): build, unit tests and PE checks
-  pass on x64 and ARM64; so do 29 of the 30 behavioral checks, at 100% scaling, the four new ones
-  included. `AdapterSelection` failed on both, on the "vSwitch" entry above. With that fixed, all
-  33 checks pass on the dev machine, which has no such adapter.
-- Second CI run (51083908991, on `084533c`): "vSwitch" is marked hidden on both architectures (the
-  unit tests print the list), and ARM64 is green. On x64 `CustomizationTotals` failed: "Meter
-  reset changed persistent totals". An old weakness of the check: the app adds real traffic to the
-  totals from two seconds after its start, and this time the check compared them after that. Its
-  settings file now chooses an adapter that does not exist, so nothing is added; the assertions
-  are unchanged. With 1.5 s more before the reset and a ping running, 4 of 4 failed before and
-  4 of 4 pass now. `UnreadableSettings` expects an exact "0 B" with the real adapter, but reads
-  it right after the start.
-- Third CI run (51085599011, on `b45df99`): x64 is green, this time with a "vSwitch" on the
-  machine. On ARM64 `IdleRedraws` failed: "An unchanged embedded meter was redrawn 3 times in
-  3.5 s". It passed in the other 23 of 24 job logs back to 0.3.0, so the refresh itself does not
-  repaint. Something else on the machine changed; the log does not say what. Three things rightly
-  make the meter draw: a settings broadcast, another program's tray icon, and traffic above
-  51 MB/s (the text has one decimal by then). The check now measures no traffic (`$noTraffic`,
-  shared with `CustomizationTotals`) and repeats a measurement that had paints, twice at most,
-  printing where the meter was. The limit is still 0 paints, but a later attempt may reach it.
-  Paints by the refresh show in every attempt: with the skip in `PaintSlot` taken out, the check
-  still fails. With three settings messages sent while it measures, the old check fails with CI's
-  message and the new one passes on the second attempt.
+- CI runs of PR 6 (x64 and ARM64, 100% scaling). Build, unit tests and PE checks passed in all of
+  them. What failed was one behavioral check each time:
+  1. 51081709657, on `313806d`: `AdapterSelection` on both, the "vSwitch" entry above. A defect,
+     fixed in `084533c` and confirmed there on both architectures.
+  2. 51083908991: `CustomizationTotals` on x64, "Meter reset changed persistent totals". The app
+     adds real traffic to the totals from two seconds after its start, and the check compared
+     them after that. It now measures no traffic (`$noTraffic`, an adapter that does not exist).
+  3. 51085599011: `IdleRedraws` on ARM64, redrawn 3 times in 3.5 s. It passed in the other 23 of
+     24 job logs back to 0.3.0. Most likely another program's tray icon: in run 4 the meter moved
+     32 px during a measurement. The check uses `$noTraffic` too, and repeats a measurement that
+     had paints, twice at most. The limit is still 0 paints, but a later attempt may reach it.
+  4. 51087917961: `AdapterSelection` on x64, "Adapters missing from the list: Ethernet 4". CI's
+     machines get that adapter soon after they start. The app and `Get-NetAdapter` read the same
+     status, so they differ only if they look at different times. The app fills the list when it
+     is opened; the check now does that first, and a difference has to last three attempts.
+
+  Failures 2-4 were in the checks, not in the app: they took the machine to be quiet (see "Dev
+  machine and CI notes"). `Anchors` and `AllTaskbars` did too, and now read the tray again while
+  they wait. Reproduced here with the old checks (a delay and a ping; settings messages; an entry
+  taken out of the list), all three pass with the new ones. Builds broken on purpose still fail
+  them: no skip in `PaintSlot`, a rule that hides "Wi-Fi", a rule that hides nothing.
 - Not tested for want of a second monitor: a monitor that really goes away (the check moves the
   hidden window instead), and whether the hidden window rescales when its monitor's DPI changes.
 - No new settings key; `SETTINGS_VERSION` stays 3 and `version.h` stays 0.3.1. The next release
