@@ -4,10 +4,12 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
 
 ## Status
 
-- Current release: **v0.4.0** (2026-12-23), x64 and ARM64: M17 and M18. The tag is pushed only
-  once CI is green on `main`. Before that, on the dev machine (x64, 300% scaling), with the new
-  version number: `.\build.bat` clean, `.\run_tests.bat` ALL TESTS PASSED, all 33 integration
-  checks pass. Not deployed there: the running copy is still 0.3.0.
+- Current release: **v0.4.0** (tag on `d8141b7`, 2026-12-23), x64 and ARM64: M17 and M18. Before
+  the commit, on the dev machine (x64, 300% scaling), with the new version number: `.\build.bat`
+  clean, `.\run_tests.bat` ALL TESTS PASSED, all 33 integration checks pass. Tagged once CI was
+  green on `main` (run 51314551015). Release run 51315283887 passed at the first try and published
+  eight files; the four `.sha256` files match GitHub's digests. Deployed on the dev machine the
+  same day (see "Dev machine and CI notes").
 - Previous releases: **v0.3.1** (tag on `05fc1fc`, 2026-11-17; the end of M16 says how that went)
   and **v0.3.0** (2026-10-09). 0.2.0 (same day) completed the plan below, driven by the second
   audit (2026-10-08).
@@ -262,12 +264,15 @@ DWM-composed screen pixels.
 - Windows 11 build 26300, one 3840x2160 monitor at 300% scaling, dark taskbar, centered icons.
   On 2026-10-09 the display was 1280x720 at 100% instead (changed outside this work); all
   checks pass in both configurations, so do not hardcode either.
-- A deployed WinNetMeter runs from a user folder with autostart (Run key). Its settings use
-  `TaskbarOffset=-796` (meter at the far left; `Anchor=legacy` since 0.2.0), tray icon off,
-  `MinimumSpeedUnit=KB/s`. New releases must keep that placement after an upgrade. It runs
-  **0.3.0** since 2026-10-09 (embedded, left-edge position, chosen by the owner); the 0.1.6
-  and 0.2.0 exes and settings are kept next to the originals as `*.0.1.6.bak` and
-  `*.0.2.0.bak`.
+- A deployed WinNetMeter runs from a user folder with autostart (Run key). It runs **0.4.0** since
+  2026-12-23: embedded, `Anchor=left` (chosen by the owner), tray icon off, `MinimumSpeedUnit=KB/s`,
+  automatic adapter. New releases must keep that placement after an upgrade. The exes and settings
+  of 0.1.6, 0.2.0 and 0.3.0 are kept next to the originals as `*.<version>.bak`.
+- Updating it (only when the owner asks): check the download's SHA-256, post its own Exit command
+  (2024) to `WinNetMeterMain` so that it saves its totals, back up exe and settings, replace the
+  exe, start it with `explorer.exe`. For 0.4.0 the meter came back at the same rectangle, and its
+  first save changed only the two totals. From a Claude session in the desktop app, run this in
+  the Terminal panel: what the app's own tools create in `%APPDATA%` can end up in a private copy.
 - `NoDefaultCurrentDirectoryInExePath=1` is set (see `CLAUDE.md`).
 - **CI machines are not quiet**, least of all in their first minutes: traffic flows, other
   programs' tray icons come and move the meter, a network adapter arrives late (x64). So a check
