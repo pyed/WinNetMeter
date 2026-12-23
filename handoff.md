@@ -4,30 +4,22 @@ Living status document. Update it at every milestone (see `CLAUDE.md`).
 
 ## Status
 
-- Current release: **v0.3.1** (tag `v0.3.1` on `05fc1fc`, 2026-11-17), x64 and ARM64.
-  Branch `claude/dreamy-lovelace-nqmz4r` was fast-forwarded into `main` (PR 5 shows merged).
-  Before tagging, on the dev machine: `.\build.bat` (x64, clean) and `.\run_tests.bat`
-  (ALL TESTS PASSED). Release run 44020407253: the first attempt failed one ARM64 check,
-  `CustomizationTotals` ("Downloaded total was not reset"), which had passed on the same
-  commit twice; a re-run of the failed job passed and published. Cause: the check slept a
-  fixed 200 ms after confirming the reset, then read the INI once, while the app saves only
-  after `MessageBoxW` returns. Fixed after the release: it now polls with `Wait-IniInt` /
-  `Wait-IniString` (same assertions). The app's reset path did not change. Not yet
-  deployed on the dev machine (the running copy is still 0.3.0).
-- Previous release: **v0.3.0** (tag `v0.3.0`, 2026-10-09), x64 and ARM64.
-  0.2.0 (same day) completed the plan below, driven by the second audit (2026-10-08).
+- Current release: **v0.4.0** (2026-12-23), x64 and ARM64: M17 and M18. The tag is pushed only
+  once CI is green on `main`. Before that, on the dev machine (x64, 300% scaling), with the new
+  version number: `.\build.bat` clean, `.\run_tests.bat` ALL TESTS PASSED, all 33 integration
+  checks pass. Not deployed there: the running copy is still 0.3.0.
+- Previous releases: **v0.3.1** (tag on `05fc1fc`, 2026-11-17; the end of M16 says how that went)
+  and **v0.3.0** (2026-10-09). 0.2.0 (same day) completed the plan below, driven by the second
+  audit (2026-10-08).
 - Last completed milestone: **M18** (an app icon of its own), 2026-12-22, on top of **M17**
-  (fourth audit: usability, size and cost), same day. Both came in through PR 6, **not released**;
-  `version.h` still says 0.3.1. Before them, **M16** (0.3.1: audit
-  fixes) and **M15** (0.3.0: embedded by default, redraw skipping, ARM64).
+  (fourth audit: usability, size and cost), same day, both through PR 6. Before them, **M16**
+  (0.3.1: audit fixes) and **M15** (0.3.0: embedded by default, redraw skipping, ARM64).
   See "Open items" for what next.
 - Third audit, 2026-11-14: see "Audit findings (2026-11-14)". All of it was addressed in
   **M16** (0.3.1), see the milestone log; what was left out, and why, is listed there.
 
 ## Open items
 
-- **M17 and M18 are on `main` but not released** (PR 6, to be merged only with CI green on both
-  architectures). The end of M17 says what its CI runs found.
 - Ideas from the fourth audit, not decided: usage today and this month next to the running
   total; a tooltip on the meter with the adapter and totals; check boxes that apply at once like
   every other setting (closing the window now drops a ticked box silently); a dark settings
@@ -800,10 +792,16 @@ the first build and test run (results at the end of this entry).
   `MeterClick` it depends on hit testing at alpha 0, which is documented but not observed here.
 - Not done on real hardware: an actual shutdown, an RTL Windows, a refused tray-icon add.
 - That session could not push the `v0.3.1` tag (HTTP 403); it was tagged and released from
-  the dev machine on 2026-11-17, see Status.
-  `release.yml` now runs the full CI before building and publishing.
+  the dev machine on 2026-11-17, after `.\build.bat` (clean) and `.\run_tests.bat` (ALL TESTS
+  PASSED) there; PR 5 was fast-forwarded into `main`. `release.yml` now runs the full CI before
+  building and publishing. Release run 44020407253: the first attempt failed one ARM64 check,
+  `CustomizationTotals` ("Downloaded total was not reset"), which had passed on the same commit
+  twice; a re-run of the failed job passed and published. Cause: the check slept a fixed 200 ms
+  after confirming the reset, then read the INI once, while the app saves only after
+  `MessageBoxW` returns. Fixed after the release: it polls with `Wait-IniInt` / `Wait-IniString`
+  (same assertions). The app's reset path did not change.
 
-### M17: fourth audit, usability and size (2026-12-22, not released)
+### M17: fourth audit, usability and size (2026-12-22, released in 0.4.0)
 Audit of `beaad4b` on the dev machine: all source read, `cl /analyze` and an AddressSanitizer
 build of the unit tests (both clean), every check run, and cost, size and behaviour measured.
 Each defect below was reproduced on the old exe before it was fixed.
@@ -905,10 +903,10 @@ Each defect below was reproduced on the old exe before it was fixed.
   them: no skip in `PaintSlot`, a rule that hides "Wi-Fi", a rule that hides nothing.
 - Not tested for want of a second monitor: a monitor that really goes away (the check moves the
   hidden window instead), and whether the hidden window rescales when its monitor's DPI changes.
-- No new settings key; `SETTINGS_VERSION` stays 3 and `version.h` stays 0.3.1. The next release
-  should be 0.4.0: the menu, the keys and the adapter list change what users see.
+- No new settings key; `SETTINGS_VERSION` stays 3. Released with M18 as 0.4.0 rather than 0.3.2,
+  because the menu, the keys and the adapter list change what users see.
 
-### M18: an app icon of its own (2026-12-22, not released)
+### M18: an app icon of its own (2026-12-22, released in 0.4.0)
 - `src/icon.ico` was NetworkMonitorLite's logo: another project's name, readable from 64 px up,
   and pure white, so invisible on a light title bar. It is now an original picture: a white up
   arrow and a white down arrow on a blue (`#1769D1`) rounded square, no text. The owner chose it
